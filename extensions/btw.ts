@@ -325,7 +325,7 @@ function createBtwResourceLoader(
   tools: readonly string[] | (() => readonly string[]),
   appendSystemPrompt: string[] = [BTW_SYSTEM_PROMPT],
   extensionResources?: ResourceLoader,
-  workspaceLabel = `local ${ctx.cwd}`,
+  workspaceLabel = `本地 ${ctx.cwd}`,
 ): ResourceLoader {
   const extensionsResult = extensionResources?.getExtensions() ?? { extensions: [], errors: [], runtime: createExtensionRuntime() };
   // Keep the parent prompt verbatim: providers such as pi-claude-bridge resolve the
@@ -1415,7 +1415,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
     onDismiss: () => void,
     onUnfocus: () => void,
     onToggleWidth: () => void,
-    getWorkspaceLabel: () => string = () => "local",
+    getWorkspaceLabel: () => string = () => "本地",
   ) {
     super();
     this.tui = tui;
@@ -1713,7 +1713,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     const focusBadge = this._focused
       ? this.theme.fg("success", "● BTW")
-      : this.theme.fg("dim", "○ main");
+      : this.theme.fg("dim", "○ 主会话");
     lines.push(this.frameLine(`${focusBadge} ${this.theme.fg("accent", this.theme.bold(this.modeTextValue.trim()))}`, innerWidth));
     lines.push(this.frameLine(this.theme.fg("dim", summary), innerWidth));
     lines.push(this.ruleLine(innerWidth));
@@ -2397,7 +2397,7 @@ export default function (pi: ExtensionAPI) {
             () => {
               void toggleOverlayWidth(ctx);
             },
-            () => activeBtwSession?.workspace?.label ?? "local",
+            () => activeBtwSession?.workspace?.label ?? "本地",
           );
 
           overlay.focused = runtime.handle?.isFocused() ?? true;
