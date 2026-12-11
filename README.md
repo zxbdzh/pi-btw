@@ -15,7 +15,7 @@ A small [pi](https://github.com/earendil-works/pi-mono) extension that adds a `/
 - supports `/btw:tangent` for a contextless side thread that does not inherit the current main-session conversation
 - supports `/btw:ask` for a read-only side thread that inherits main-session context but exposes only `read` / `grep` / `find` / `ls`
 - opens a focused BTW modal shell with its own composer and transcript
-- keeps the BTW overlay open while you switch focus back to the main editor with `Alt+/`, `Super+/`, or `Ctrl+Alt+W` (all remappable)
+- keeps the BTW overlay open while you switch focus back to the main editor with `Ctrl+Alt+F` (remappable through `PI_BTW_FOCUS_KEYS`)
 - keeps BTW thread entries out of the main agent's future context
 - supports BTW-only model and thinking overrides without changing the main thread settings
 - lets you inject the full thread, or a summary of it, back into the main agent
@@ -100,12 +100,10 @@ pi install /absolute/path/to/pi-btw
 - the focused composer keeps the terminal cursor at the BTW input for IME candidate positioning, including during background main-session redraws
 - mouse-wheel input over BTW scrolls its transcript without scrolling the main session, including at the top/bottom boundaries; recent Pi fullscreen versions route wheel input outside BTW to the main session (on Pi 0.85.x, switch focus to the main editor first)
 - `Up` / `Down` and `PageUp` / `PageDown` scroll the focused BTW transcript (Up/Down navigate suggestions while slash completion is open)
-- `Alt+w` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout
+- `Alt+f` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout
 - full-width mode makes terminal Shift+drag selection capture only the dialog's own text, which is handy for copying without pulling in surrounding main-screen content
 - window mode keeps the full box frame; full-width mode drops the side borders and corner glyphs (keeping only horizontal rules) so those border columns never land inside a drag selection
-- `Alt+/`, `Super+/`, or `Ctrl+Alt+W` toggles focus between BTW and the main editor without closing the overlay
-- `Super+/` requires a terminal that reports the Super modifier, typically through the Kitty keyboard protocol
-- `Ctrl+Alt+W` remains a fallback for terminals that do not deliver either primary shortcut
+- `Ctrl+Alt+F` toggles focus between BTW and the main editor without closing the overlay
 - set the `PI_BTW_FOCUS_KEYS` environment variable to remap these when they conflict with your window manager or terminal
 - the value is a comma-separated list of pi-tui key identifiers such as `PI_BTW_FOCUS_KEYS="ctrl+/,ctrl+alt+b"`; it replaces the defaults entirely
 - identifiers combine `ctrl`, `shift`, `alt`, and `super` with a single base key (letter, digit, symbol, or named key like `enter`/`f5`); blank or invalid entries are ignored, and the defaults are kept if none are usable
