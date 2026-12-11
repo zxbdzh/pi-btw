@@ -1230,7 +1230,7 @@ describe("btw runtime behavior", () => {
     await next.command("btw", "must clear first");
     expect(subSessionRecords).toHaveLength(before);
     expect(other.dispose).toHaveBeenCalledTimes(1);
-    expect(next.notifications.at(-1)?.message).toContain("saved thread");
+    expect(next.notifications.at(-1)?.message).toContain("已保存的线程");
   });
 
   it("shuts down extensions before disposal when switching into read-only mode", async () => {
@@ -1292,7 +1292,7 @@ describe("btw runtime behavior", () => {
     expect(session.prompt).not.toHaveBeenCalled();
     expect(session.extensionRunner.emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
     expect(session.dispose).toHaveBeenCalledTimes(1);
-    expect(harness.notifications.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("Could not start BTW session") });
+    expect(harness.notifications.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("无法启动 BTW 会话") });
   });
 
   it("disposes a child whose extension loading finishes after /btw:clear", async () => {
@@ -1378,7 +1378,7 @@ describe("btw runtime behavior", () => {
 
     expect(createAgentSessionMock).toHaveBeenCalledTimes(2);
     expect(harness.sentUserMessages[0]?.content).toBe(
-      "Here is a summary of a side conversation I had. handoff this\n\nEnvironment-auth summary",
+      "这是我刚才一段侧聊的总结，请参考：handoff this\n\nEnvironment-auth summary",
     );
   });
 
@@ -1584,11 +1584,11 @@ describe("btw runtime behavior", () => {
 
     await harness.runSessionStart();
     await harness.command("btw:model", "");
-    expect(harness.notifications.at(-1)?.message).toContain("BTW model: test-provider/test-model (openai-responses) (inherits main thread).");
+    expect(harness.notifications.at(-1)?.message).toContain("BTW 模型：test-provider/test-model (openai-responses) (继承主线程).");
 
     await harness.command("btw:thinking", "");
     expect(harness.notifications.at(-1)).toEqual({
-      message: "BTW thinking: high (inherits main thread).",
+      message: "BTW 思考：high (继承主线程).",
       type: "info",
     });
 
@@ -1596,11 +1596,11 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:thinking", "low");
 
     await harness.command("btw:model", "");
-    expect(harness.notifications.at(-1)?.message).toContain("BTW model: fast-provider/fast-model (custom-api) (override).");
+    expect(harness.notifications.at(-1)?.message).toContain("BTW 模型：fast-provider/fast-model (custom-api) (覆盖).");
 
     await harness.command("btw:thinking", "");
     expect(harness.notifications.at(-1)).toEqual({
-      message: "BTW thinking: low (override).",
+      message: "BTW 思考：low (覆盖).",
       type: "info",
     });
   });
@@ -1768,7 +1768,7 @@ describe("btw runtime behavior", () => {
     expect(record.session.prompt).toHaveBeenCalledWith("read-only question", { source: "extension" });
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(overlay["modeText"].text).toContain("只读问");
     expect(getCustomEntries(harness.entries, "btw-thread-reset").at(-1)?.data).toMatchObject({ mode: "readonly" });
   });
 
@@ -1843,7 +1843,7 @@ describe("btw runtime behavior", () => {
     expect(records[3].session.dispose).not.toHaveBeenCalled();
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("BTW tangent");
+    expect(overlay["modeText"].text).toContain("BTW 侧聊");
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets.map((entry) => (entry.data as any)?.mode)).toEqual(["readonly", "contextual", "tangent"]);
   });
@@ -1862,8 +1862,8 @@ describe("btw runtime behavior", () => {
     await restoredHarness.command("btw:ask", "");
 
     const overlay = restoredHarness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("read-only");
-    expect(transcriptText(overlay)).toContain("You  read-only question");
+    expect(overlay["modeText"].text).toContain("只读问");
+    expect(transcriptText(overlay)).toContain("你  read-only question");
     expect(createAgentSessionMock.mock.calls.at(-1)?.[0].tools).toEqual(["read", "grep", "find", "ls"]);
     expect(getCustomEntries(restoredHarness.entries, "btw-thread-reset")).toHaveLength(1);
   });
@@ -1895,7 +1895,7 @@ describe("btw runtime behavior", () => {
 
     expect(harness.overlays).toHaveLength(1);
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(overlay["modeText"].text).toContain("只读问");
     expect(createAgentSessionMock.mock.calls.at(-1)?.[0].tools).toEqual(["read", "grep", "find", "ls"]);
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets).toHaveLength(1);
@@ -1919,10 +1919,10 @@ describe("btw runtime behavior", () => {
     expect(resets).toHaveLength(1);
     expect(resets.at(-1)?.data).toMatchObject({ mode: "readonly" });
     expect(subSessionRecords.at(-1)?.options.tools).toEqual(["read", "grep", "find", "ls"]);
-    expect(overlay["modeText"].text).toContain("read-only");
+    expect(overlay["modeText"].text).toContain("只读问");
     const transcript = transcriptText(overlay);
-    expect(transcript).toContain("You  read-only follow-up");
-    expect(transcript).not.toContain("You  first question");
+    expect(transcript).toContain("你  read-only follow-up");
+    expect(transcript).not.toContain("你  first question");
   });
 
   it.each(["btw", "side"])("dispatches in-modal /%s through contextual BTW semantics", async (command) => {
@@ -1956,7 +1956,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw", "broken question");
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay.statusText.text).toContain("Request failed. Thread preserved for retry or follow-up.");
+    expect(overlay.statusText.text).toContain("请求失败，线程已保留，可重试或继续追问。");
     expect(transcriptText(overlay)).toContain("❌ Sub-session prompt exploded");
     expect(harness.notifications.at(-1)).toEqual({
       message: "Sub-session prompt exploded",
@@ -1969,7 +1969,7 @@ describe("btw runtime behavior", () => {
 
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(transcriptText(overlay)).toContain("Recovered answer");
-    expect(overlay.statusText.text).toContain("Ready for a follow-up. Hidden BTW thread updated.");
+    expect(overlay.statusText.text).toContain("可以继续追问了，隐藏 BTW 线程已更新。");
   });
 
   it("subscribes to the BTW sub-session as soon as the overlay opens", async () => {
@@ -2044,8 +2044,8 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay.statusText.text).toContain("running tool: read");
-    expect(transcriptText(overlay)).toContain("↳ running…");
+    expect(overlay.statusText.text).toContain("正在运行工具：read");
+    expect(transcriptText(overlay)).toContain("↳ 运行中…");
 
     const firstRecord = subSessionRecords[0];
     expect(firstRecord).toBeDefined();
@@ -2060,7 +2060,7 @@ describe("btw runtime behavior", () => {
     expect(firstRecord.session.dispose).not.toHaveBeenCalled();
     expect(firstRecord.getListenerCount()).toBe(1);
     expect(harness.overlayHandles.at(-1)?.hideCalls).toBe(0);
-    expect(overlay.statusText.text).toContain("Press Esc again to dismiss");
+    expect(overlay.statusText.text).toContain("再按一次 Esc 关闭");
 
     // The aborted request settles without persisting a completed exchange, while
     // its partial user/tool transcript remains readable.
@@ -2071,7 +2071,7 @@ describe("btw runtime behavior", () => {
     expect(transcriptText(overlay)).toContain("first question");
     expect(transcriptText(overlay)).toContain("read");
     // The aborted turn has ended, so its result-less tool call no longer shows as running.
-    expect(transcriptText(overlay)).not.toContain("↳ running");
+    expect(transcriptText(overlay)).not.toContain("↳ 运行中");
 
     // The same side session remains usable for a successful follow-up.
     overlay.input.onSubmit?.("follow-up after abort");
@@ -2114,7 +2114,7 @@ describe("btw runtime behavior", () => {
       text: "Partial answer",
       streaming: false,
     });
-    expect(overlay.summaryText.text).toContain("0 exchanges");
+    expect(overlay.summaryText.text).toContain("0 轮对话");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
   });
 
@@ -2220,7 +2220,7 @@ describe("btw runtime behavior", () => {
     overlay.input.onEscape?.();
     await flushAsyncWork();
     expect(record.getIsStreaming()).toBe(true);
-    expect(overlay.statusText.text).toContain("Aborting");
+    expect(overlay.statusText.text).toContain("正在中止");
 
     overlay.input.onEscape?.();
     await flushAsyncWork();
@@ -2352,7 +2352,7 @@ describe("btw runtime behavior", () => {
 
     const record = subSessionRecords[0];
     expect(record.getIsStreaming()).toBe(true);
-    expect(overlay.statusText.text).toContain("running tool: read");
+    expect(overlay.statusText.text).toContain("正在运行工具：read");
     expect(harness.baseCtx.isIdle()).toBe(true);
 
     const mainTurn = harness.startMainSessionInput("continue the main task");
@@ -2368,7 +2368,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     expect(record.getIsStreaming()).toBe(false);
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(overlay.statusText.text).toContain("可以继续追问了");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(transcriptText(overlay)).toContain("Long-running answer");
 
@@ -2417,7 +2417,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw", "");
     const reopened = harness.latestOverlayComponent();
     expect(transcriptEntries(reopened)).toEqual([]);
-    expect(transcriptText(reopened)).toContain("No BTW thread yet. Ask a side question to start one.");
+    expect(transcriptText(reopened)).toContain("还没有 BTW 线程，提一个侧问即可开始。");
   });
 
   it("keeps the thread after Escape dismissal and restores it on reopen", async () => {
@@ -2444,10 +2444,10 @@ describe("btw runtime behavior", () => {
 
     const reopened = harness.latestOverlayComponent();
     const transcript = transcriptText(reopened);
-    expect(transcript).toContain("You  first question");
-    expect(transcript).toContain("Assistant");
+    expect(transcript).toContain("你  first question");
+    expect(transcript).toContain("回答");
     expect(transcript).toContain("First answer");
-    expect(reopened.statusText.text).toContain("Ready for a follow-up");
+    expect(reopened.statusText.text).toContain("可以继续追问了");
   });
 
   it("supports an in-place follow-up and preserves both turns in one thread", async () => {
@@ -2467,11 +2467,11 @@ describe("btw runtime behavior", () => {
     expect(threadEntries).toHaveLength(2);
 
     const transcript = transcriptText(overlay);
-    expect(transcript).toContain("You  first question");
+    expect(transcript).toContain("你  first question");
     expect(transcript).toContain("First answer");
-    expect(transcript).toContain("You  follow-up question");
+    expect(transcript).toContain("你  follow-up question");
     expect(transcript).toContain("Second answer");
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(overlay.statusText.text).toContain("可以继续追问了");
   });
 
   it("maps turn, tool, thinking, and assistant events into transcript entries", async () => {
@@ -2568,14 +2568,14 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("<italic><fg:warning>Inspecting package.json</fg:warning></italic>");
     expect(transcript).toContain("<bold>read</bold>");
     expect(transcript).toContain("package.json");
-    expect(transcript).toContain("↳ result");
-    expect(transcript).toContain("(truncated)");
+    expect(transcript).toContain("↳ 结果");
+    expect(transcript).toContain("（已截断）");
     expect(transcript).toContain("line 1");
     expect(transcript).toContain("    <fg:dim>line 1</fg:dim>");
     expect(transcript).toContain("────────────────");
     expect(transcript).toContain("second question");
     expect(transcript).toContain("Second answer");
-    expect(transcript.indexOf("↳ result")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
+    expect(transcript.indexOf("↳ 结果")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
     expect(transcript.indexOf("second question")).toBeGreaterThan(transcript.indexOf("────────────────"));
   });
 
@@ -2616,8 +2616,8 @@ describe("btw runtime behavior", () => {
     const readHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
     expect(bashHeader).toBeGreaterThanOrEqual(0);
     expect(readHeader).toBeGreaterThan(bashHeader);
-    expect(lines[bashHeader + 1]).toContain("↳ running");
-    expect(lines[readHeader + 1]).toContain("↳ result");
+    expect(lines[bashHeader + 1]).toContain("↳ 运行中");
+    expect(lines[readHeader + 1]).toContain("↳ 结果");
     expect(lines[readHeader + 2]).toContain("name: pi-btw");
 
     release();
@@ -2628,16 +2628,16 @@ describe("btw runtime behavior", () => {
     const finalBashHeader = lines.findIndex((line) => line.includes("bash") && line.includes("sleep 2 && echo SLOW"));
     const finalReadHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
     expect(lines.slice(finalBashHeader + 1, finalBashHeader + 3)).toEqual([
-      expect.stringContaining("↳ result"),
+      expect.stringContaining("↳ 结果"),
       expect.stringContaining("SLOW"),
     ]);
     expect(lines.slice(finalReadHeader + 1, finalReadHeader + 3)).toEqual([
-      expect.stringContaining("↳ result"),
+      expect.stringContaining("↳ 结果"),
       expect.stringContaining("name: pi-btw"),
     ]);
     expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 2);
-    expect(lines.filter((line) => line.includes("↳ result"))).toHaveLength(2);
-    expect(lines.some((line) => line.includes("↳ running"))).toBe(false);
+    expect(lines.filter((line) => line.includes("↳ 结果"))).toHaveLength(2);
+    expect(lines.some((line) => line.includes("↳ 运行中"))).toBe(false);
   });
 
   it("transcript inspection exposes streaming and failure state", async () => {
@@ -2676,7 +2676,7 @@ describe("btw runtime behavior", () => {
       text: "❌ Sub-session prompt exploded",
       streaming: false,
     });
-    expect(overlay.statusText.text).toContain("Request failed. Thread preserved for retry or follow-up.");
+    expect(overlay.statusText.text).toContain("请求失败，线程已保留，可重试或继续追问。");
   });
 
   it("updates assistant transcript text incrementally while the BTW response streams", async () => {
@@ -2693,7 +2693,7 @@ describe("btw runtime behavior", () => {
       text: "Partial",
       streaming: true,
     });
-    expect(overlay.statusText.text).toContain("streaming");
+    expect(overlay.statusText.text).toContain("生成中");
 
     blocking.release();
     await pendingCommand;
@@ -2702,7 +2702,7 @@ describe("btw runtime behavior", () => {
       text: "Partial answer",
       streaming: false,
     });
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
+    expect(overlay.statusText.text).toContain("可以继续追问了");
   });
 
   it("clears the modal composer after a follow-up is submitted", async () => {
@@ -2816,9 +2816,9 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.statusText.text).toContain("No credentials available for test-provider/test-model.");
+    expect(overlay.statusText.text).toContain("没有可用凭据：test-provider/test-model.");
     expect(harness.notifications.at(-1)).toEqual({
-      message: "No credentials available for test-provider/test-model.",
+      message: "没有可用凭据：test-provider/test-model.",
       type: "error",
     });
   });
@@ -2888,7 +2888,7 @@ describe("btw runtime behavior", () => {
       expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
       expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(0);
       expect(harness.notifications.at(-1)).toMatchObject({
-        message: expect.stringContaining("Pass the question inline instead."),
+        message: expect.stringContaining("请直接在命令后带问题。"),
         type: "warning",
       });
     });
@@ -2925,10 +2925,10 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Alt+w width");
+    expect(overlay.hintsText.text).toContain("Alt+f 宽度");
   });
 
-  it("toggles the overlay between window and full-width layouts on Alt+w, preserving the draft", async () => {
+  it("toggles the overlay between window and full-width layouts on Alt+f, preserving the draft", async () => {
     const harness = createHarness();
     promptStreamMock.mockImplementation(() => streamAnswer("Overlay answer"));
 
@@ -2939,7 +2939,7 @@ describe("btw runtime behavior", () => {
     overlay.setDraft("kept draft");
 
     // Alt+w (legacy ESC-prefixed) switches to full-width and re-opens the overlay.
-    overlay.handleInput("\x1bw");
+    overlay.handleInput("\x1bf");
     await flushAsyncWork();
 
     expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({
@@ -2948,10 +2948,10 @@ describe("btw runtime behavior", () => {
     });
     const fullOverlay = harness.latestOverlayComponent();
     expect(fullOverlay.getDraft()).toBe("kept draft");
-    expect(fullOverlay.statusText.text).toContain("Full-width mode");
+    expect(fullOverlay.statusText.text).toContain("满宽模式");
 
     // Alt+w again restores the framed window layout.
-    await harness.shortcut("alt+w");
+    await harness.shortcut("alt+f");
     await flushAsyncWork();
 
     expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({
@@ -2960,7 +2960,7 @@ describe("btw runtime behavior", () => {
     });
     const windowOverlay = harness.latestOverlayComponent();
     expect(windowOverlay.getDraft()).toBe("kept draft");
-    expect(windowOverlay.statusText.text).toContain("Window mode");
+    expect(windowOverlay.statusText.text).toContain("窗口模式");
   });
 
   it("keeps the box frame in window mode but drops all border glyphs in full-width mode", async () => {
@@ -2977,7 +2977,7 @@ describe("btw runtime behavior", () => {
     expect(windowRender.some((line: string) => line.includes("│"))).toBe(true);
 
     const overlay = harness.latestOverlayComponent();
-    overlay.handleInput("\x1bw");
+    overlay.handleInput("\x1bf");
     await flushAsyncWork();
 
     // Full-width mode: horizontal rules only, no corners and no side bars, so a
@@ -3033,31 +3033,30 @@ describe("btw runtime behavior", () => {
     expect(handle?.isFocused()).toBe(true);
     expect(overlay.focused).toBe(true);
 
-    overlay.handleInput("\u001b\u0017");
+    overlay.handleInput("\u001b\u0006");
 
     expect(handle?.isFocused()).toBe(false);
     expect(handle?.isHidden()).toBe(false);
     expect(overlay.focused).toBe(false);
 
-    await harness.shortcut("ctrl+alt+w");
+    await harness.shortcut("ctrl+alt+f");
 
     expect(handle?.isFocused()).toBe(true);
     expect(handle?.isHidden()).toBe(false);
     expect(overlay.focused).toBe(true);
 
-    // Kitty keyboard protocol: slash (47) with Super modifier (8 + 1).
-    overlay.handleInput("\x1b[47;9u");
+    // 默认键位只剩 Ctrl+Alt+F，来回切换焦点且不关闭弹窗
+    overlay.handleInput("\u001b\u0006");
     expect(handle?.isFocused()).toBe(false);
     expect(handle?.isHidden()).toBe(false);
     expect(overlay.focused).toBe(false);
 
-    await harness.shortcut("super+/");
+    await harness.shortcut("ctrl+alt+f");
     expect(handle?.isFocused()).toBe(true);
-    expect(handle?.isHidden()).toBe(false);
     expect(overlay.focused).toBe(true);
 
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Super+/");
+    expect(overlay.hintsText.text).toContain("Ctrl+Alt+F");
   });
 
   it("marks the overlay input focused when BTW opens so the cursor stays in the composer", async () => {
@@ -3133,7 +3132,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     const populatedLines = overlay.render(80);
-    const emptyStateLine = emptyLines.find((line: string) => line.includes("No BTW thread yet."));
+    const emptyStateLine = emptyLines.find((line: string) => line.includes("还没有 BTW 线程"));
     const inputLine = populatedLines.at(-3);
     const assistantBodyLine = populatedLines.find((line: string) => line.includes("First answer"));
 
@@ -3142,8 +3141,8 @@ describe("btw runtime behavior", () => {
     expect(emptyLines[0]).not.toContain("<fg:accent>┌");
     expect(emptyLines.at(-1)).toContain("<fg:border>└");
     expect(emptyLines.at(-1)).not.toContain("<fg:accent>└");
-    expect(emptyStateLine).toContain("<fg:border>│</fg:border><fg:dim>No BTW thread yet.");
-    expect(emptyStateLine).not.toContain("<fg:border>│</fg:border> <fg:dim>No BTW thread yet.");
+    expect(emptyStateLine).toContain("<fg:border>│</fg:border><fg:dim>还没有 BTW 线程");
+    expect(emptyStateLine).not.toContain("<fg:border>│</fg:border> <fg:dim>还没有 BTW 线程");
     expect(assistantBodyLine).toContain("<fg:border>│</fg:border>    First answer");
     expect(inputLine).toContain("<fg:border>│</fg:border>> ");
     expect(inputLine).not.toContain("\x1b_pi:c\x07");
@@ -3188,9 +3187,9 @@ describe("btw runtime behavior", () => {
 
     const postResetOverlay = harness.latestOverlayComponent();
     const postResetTranscript = transcriptText(postResetOverlay);
-    expect(postResetTranscript).not.toContain("You  first question");
+    expect(postResetTranscript).not.toContain("你  first question");
     expect(postResetTranscript).not.toContain("First answer");
-    expect(postResetTranscript).toContain("You  replacement question");
+    expect(postResetTranscript).toContain("你  replacement question");
     expect(postResetTranscript).toContain("Replacement answer");
 
     await harness.command("btw:new", "");
@@ -3204,8 +3203,8 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     const transcript = transcriptText(overlay);
-    expect(transcript).toContain("No BTW thread yet. Ask a side question to start one.");
-    expect(overlay.statusText.text).toContain("Started a fresh BTW thread.");
+    expect(transcript).toContain("还没有 BTW 线程，提一个侧问即可开始。");
+    expect(overlay.statusText.text).toContain("已新建 BTW 线程。");
   });
 
   it("switching between /btw:tangent and /btw appends reset markers and tangent requests omit inherited main-session conversation", async () => {
@@ -3248,9 +3247,9 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     const transcript = transcriptText(overlay);
-    expect(transcript).toContain("You  contextual again");
+    expect(transcript).toContain("你  contextual again");
     expect(transcript).toContain("default:contextual again");
-    expect(transcript).not.toContain("You  tangent start");
+    expect(transcript).not.toContain("你  tangent start");
     expect(transcript).not.toContain("default:tangent start");
   });
 
@@ -3265,8 +3264,8 @@ describe("btw runtime behavior", () => {
     await harness.runEvent("session_start");
     await harness.command("btw", "");
     let overlay = harness.latestOverlayComponent();
-    expect(transcriptText(overlay)).toContain("You  new q");
-    expect(transcriptText(overlay)).not.toContain("You  old q");
+    expect(transcriptText(overlay)).toContain("你  new q");
+    expect(transcriptText(overlay)).not.toContain("你  old q");
 
     await harness.command("btw", "restore-visible");
     expect(harness.overlayHandles).toHaveLength(1);
@@ -3282,12 +3281,12 @@ describe("btw runtime behavior", () => {
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets).toHaveLength(resetCountBeforeClear + 1);
     expect(resets.at(-1)?.data).toMatchObject({ mode: "contextual" });
-    expect(harness.notifications.at(-1)).toEqual({ message: "Cleared BTW thread.", type: "info" });
+    expect(harness.notifications.at(-1)).toEqual({ message: "已清空 BTW 线程。", type: "info" });
 
     await harness.runEvent("session_start");
     await harness.command("btw", "");
     overlay = harness.latestOverlayComponent();
-    expect(transcriptText(overlay)).toContain("No BTW thread yet. Ask a side question to start one.");
+    expect(transcriptText(overlay)).toContain("还没有 BTW 线程，提一个侧问即可开始。");
 
     harness.entries.push({
       type: "custom",
@@ -3299,9 +3298,9 @@ describe("btw runtime behavior", () => {
     await harness.command("btw", "");
     overlay = harness.latestOverlayComponent();
     const transcript = transcriptText(overlay);
-    expect(transcript).toContain("You  post-clear q");
+    expect(transcript).toContain("你  post-clear q");
     expect(transcript).toContain("post-clear a");
-    expect(transcript).not.toContain("You  new q");
+    expect(transcript).not.toContain("你  new q");
   });
 
   it("/btw:clear during active tool execution aborts the prompt, disposes the sub-session, and leaves no partial thread", async () => {
@@ -3316,7 +3315,7 @@ describe("btw runtime behavior", () => {
     const overlay = harness.latestOverlayComponent();
     const overlayHandle = harness.overlayHandles.at(-1);
     const activeRecord = subSessionRecords[0];
-    expect(overlay.statusText.text).toContain("running tool: read");
+    expect(overlay.statusText.text).toContain("正在运行工具：read");
     expect(activeRecord.getIsStreaming()).toBe(true);
 
     await harness.command("btw:clear", "");
@@ -3328,7 +3327,7 @@ describe("btw runtime behavior", () => {
     expect(activeRecord.getIsStreaming()).toBe(false);
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(1);
-    expect(harness.notifications.at(-1)).toEqual({ message: "Cleared BTW thread.", type: "info" });
+    expect(harness.notifications.at(-1)).toEqual({ message: "已清空 BTW 线程。", type: "info" });
     expect(overlayHandle?.hideCalls).toBe(1);
 
     blocking.release();
@@ -3337,7 +3336,7 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
 
     await harness.command("btw", "");
-    expect(transcriptText(harness.latestOverlayComponent())).toContain("No BTW thread yet. Ask a side question to start one.");
+    expect(transcriptText(harness.latestOverlayComponent())).toContain("还没有 BTW 线程，提一个侧问即可开始。");
   });
 
   it("restore behavior is consistent across session_start and session_tree", async () => {
@@ -3352,9 +3351,9 @@ describe("btw runtime behavior", () => {
       await harness.command("btw", "");
       const overlay = harness.latestOverlayComponent();
       const transcript = transcriptText(overlay);
-      expect(transcript).toContain("You  restored q");
+      expect(transcript).toContain("你  restored q");
       expect(transcript).toContain("restored a");
-      expect(overlay['modeText'].text).toContain("BTW tangent");
+      expect(overlay['modeText'].text).toContain("BTW 侧聊");
     }
   });
 
@@ -3384,7 +3383,7 @@ describe("btw runtime behavior", () => {
     expect(harness.sentUserMessages).toHaveLength(1);
     expect(harness.sentUserMessages[0]).toEqual({
       content:
-        "Here is a side conversation I had. Use this as supporting context.\n\nUser: first question\nAssistant: First answer\n\n---\n\nUser: second question\nAssistant: Second answer",
+        "这是我刚才的一段侧聊，请参考：Use this as supporting context.\n\nUser: first question\nAssistant: First answer\n\n---\n\nUser: second question\nAssistant: Second answer",
       options: undefined,
     });
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(1);
@@ -3397,7 +3396,7 @@ describe("btw runtime behavior", () => {
 
     await harness.command("btw", "");
     const reopened = harness.latestOverlayComponent();
-    expect(transcriptText(reopened)).toContain("No BTW thread yet. Ask a side question to start one.");
+    expect(transcriptText(reopened)).toContain("还没有 BTW 线程，提一个侧问即可开始。");
   });
 
   it("/btw:inject while the main session is busy delivers to the main session as a follow-up", async () => {
@@ -3412,7 +3411,7 @@ describe("btw runtime behavior", () => {
 
     expect(harness.sentUserMessages).toHaveLength(1);
     expect(harness.sentUserMessages[0]).toEqual({
-      content: "Here is a side conversation I had. Queue this behind the active turn.\n\nUser: busy question\nAssistant: Busy answer",
+      content: "这是我刚才的一段侧聊，请参考：Queue this behind the active turn.\n\nUser: busy question\nAssistant: Busy answer",
       options: { deliverAs: "followUp" },
     });
   });
@@ -3434,10 +3433,10 @@ describe("btw runtime behavior", () => {
     expect(record.session.abort).not.toHaveBeenCalled();
     expect(record.getListenerCount()).toBe(1);
     expect(overlayHandle?.isHidden()).toBe(false);
-    expect(overlay.statusText.text).toContain("Ready. Enter submits; Escape dismisses without clearing.");
-    expect(transcriptText(overlay)).toContain("No BTW thread yet. Ask a side question to start one.");
+    expect(overlay.statusText.text).toContain("就绪。Enter 提交；Esc 关闭但保留线程。");
+    expect(transcriptText(overlay)).toContain("还没有 BTW 线程，提一个侧问即可开始。");
     expect(harness.notifications.at(-1)).toEqual({
-      message: "No BTW thread to inject.",
+      message: "没有可注入的 BTW 线程。",
       type: "warning",
     });
   });
@@ -3457,7 +3456,7 @@ describe("btw runtime behavior", () => {
 
     expect(copyToClipboardMock).toHaveBeenCalledWith("Second answer");
     expect(harness.notifications.at(-1)).toEqual({
-      message: "Copied the last BTW answer to the clipboard.",
+      message: "已复制最近一条 BTW 回复到剪贴板。",
       type: "info",
     });
     // Copying is read-only: the session survives and the hidden thread is intact.
@@ -3516,14 +3515,14 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:copy", "");
     expect(copyToClipboardMock).not.toHaveBeenCalled();
     expect(harness.notifications.at(-1)).toEqual({
-      message: "No BTW answer to copy yet.",
+      message: "还没有可复制的 BTW 回复。",
       type: "warning",
     });
 
     await harness.command("btw:copy", "--all");
     expect(copyToClipboardMock).not.toHaveBeenCalled();
     expect(harness.notifications.at(-1)).toEqual({
-      message: "No BTW thread to copy.",
+      message: "没有可复制的 BTW 线程。",
       type: "warning",
     });
   });
@@ -3538,7 +3537,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:copy", "");
 
     expect(harness.notifications.at(-1)).toEqual({
-      message: "Could not copy to the clipboard: no clipboard tool",
+      message: "复制到剪贴板失败：no clipboard tool",
       type: "error",
     });
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
@@ -3558,9 +3557,9 @@ describe("btw runtime behavior", () => {
     expect(record.session.compact).toHaveBeenCalledWith("keep the decisions");
     expect(record.session.dispose).not.toHaveBeenCalled();
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
-    expect(overlay.statusText.text).toContain("Compacted the BTW session context. Hidden thread preserved.");
+    expect(overlay.statusText.text).toContain("已压缩 BTW 会话上下文，隐藏线程已保留。");
     expect(harness.notifications.at(-1)).toEqual({
-      message: "Compacted the BTW session context. Hidden thread preserved.",
+      message: "已压缩 BTW 会话上下文，隐藏线程已保留。",
       type: "info",
     });
   });
@@ -3584,7 +3583,7 @@ describe("btw runtime behavior", () => {
 
     expect(createAgentSessionMock).not.toHaveBeenCalled();
     expect(harness.notifications.at(-1)).toEqual({
-      message: "No BTW thread to compact.",
+      message: "没有可压缩的 BTW 线程。",
       type: "warning",
     });
   });
@@ -3601,7 +3600,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:compact", "");
 
     expect(harness.notifications.at(-1)).toEqual({ message: "compaction exploded", type: "error" });
-    expect(harness.latestOverlayComponent().statusText.text).toContain("Compaction failed. Thread preserved.");
+    expect(harness.latestOverlayComponent().statusText.text).toContain("压缩失败，线程已保留。");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
 
@@ -3631,11 +3630,11 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:compact", "");
 
     expect(harness.notifications.at(-1)).toEqual({
-      message: "The BTW thread is too small to compact. Thread preserved.",
+      message: "BTW 线程太短，无需压缩。线程已保留。",
       type: "warning",
     });
     expect(harness.latestOverlayComponent().statusText.text).toContain(
-      "The BTW thread is too small to compact. Thread preserved.",
+      "BTW 线程太短，无需压缩。线程已保留。",
     );
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
@@ -3653,10 +3652,10 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:compact", "");
 
     expect(harness.notifications.at(-1)).toEqual({
-      message: "This BTW thread is already compacted.",
+      message: "这个 BTW 线程已经压缩过了。",
       type: "warning",
     });
-    expect(harness.latestOverlayComponent().statusText.text).toContain("This BTW thread is already compacted.");
+    expect(harness.latestOverlayComponent().statusText.text).toContain("这个 BTW 线程已经压缩过了。");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
   });
@@ -3722,7 +3721,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:compact", "");
 
     expect(harness.notifications.at(-1)).toEqual({
-      message: "A compaction is already running.",
+      message: "已有压缩任务在运行。",
       type: "warning",
     });
     expect(record.session.compact).toHaveBeenCalledTimes(1);
@@ -3949,7 +3948,7 @@ describe("btw runtime behavior", () => {
     );
     expect(harness.sentUserMessages).toHaveLength(1);
     expect(harness.sentUserMessages[0]).toEqual({
-      content: "Here is a summary of a side conversation I had. Hand this to the main agent.\n\nShort summary",
+      content: "这是我刚才一段侧聊的总结，请参考：Hand this to the main agent.\n\nShort summary",
       options: undefined,
     });
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(1);
@@ -3963,7 +3962,7 @@ describe("btw runtime behavior", () => {
 
     await harness.command("btw", "");
     const reopened = harness.latestOverlayComponent();
-    expect(transcriptText(reopened)).toContain("No BTW thread yet. Ask a side question to start one.");
+    expect(transcriptText(reopened)).toContain("还没有 BTW 线程，提一个侧问即可开始。");
   });
 
   it("summarize failure preserves BTW thread state and keeps the overlay recoverable", async () => {
@@ -3995,8 +3994,8 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.statusText.text).toContain("Summarize failed. Thread preserved for retry or injection.");
-    expect(transcriptText(overlay)).toContain("You  first question");
+    expect(overlay.statusText.text).toContain("总结失败，线程已保留，可重试或直接注入。");
+    expect(transcriptText(overlay)).toContain("你  first question");
     expect(transcriptText(overlay)).toContain("First answer");
     expect(harness.notifications.at(-1)).toEqual({
       message: "Summary model exploded",
@@ -4022,9 +4021,9 @@ describe("btw runtime behavior", () => {
     expect(resets.at(-1)?.data).toMatchObject({ mode: "contextual" });
 
     const transcript = transcriptText(overlay);
-    expect(transcript).not.toContain("You  first question");
+    expect(transcript).not.toContain("你  first question");
     expect(transcript).not.toContain("First answer");
-    expect(transcript).toContain("You  replacement question");
+    expect(transcript).toContain("你  replacement question");
     expect(transcript).toContain("Replacement answer");
     expect(overlay['modeText'].text).toContain("BTW");
   });
@@ -4059,10 +4058,10 @@ describe("btw runtime behavior", () => {
     expect(tangentTexts).not.toContain("main session task");
 
     const transcript = transcriptText(overlay);
-    expect(transcript).toContain("You  tangent start");
+    expect(transcript).toContain("你  tangent start");
     expect(transcript).toContain("default:tangent start");
-    expect(transcript).not.toContain("You  contextual start");
-    expect(overlay['modeText'].text).toContain("BTW tangent");
+    expect(transcript).not.toContain("你  contextual start");
+    expect(overlay['modeText'].text).toContain("BTW 侧聊");
   });
 
   it("in-modal /btw:inject reuses command semantics by handing off to the main session and dismissing the overlay", async () => {
@@ -4079,7 +4078,7 @@ describe("btw runtime behavior", () => {
 
     expect(harness.sentUserMessages).toHaveLength(1);
     expect(harness.sentUserMessages[0]).toEqual({
-      content: "Here is a side conversation I had. Use this in the main run.\n\nUser: first question\nAssistant: First answer",
+      content: "这是我刚才的一段侧聊，请参考：Use this in the main run.\n\nUser: first question\nAssistant: First answer",
       options: undefined,
     });
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(1);
@@ -4113,8 +4112,8 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(resetCountBefore);
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(2);
     expect(harness.notifications.some((entry) => entry.message.includes("Unsupported slash input in BTW"))).toBe(false);
-    expect(overlay.statusText.text).toContain("Ready for a follow-up");
-    expect(transcriptText(overlay)).toContain("You  /plan do something else");
+    expect(overlay.statusText.text).toContain("可以继续追问了");
+    expect(transcriptText(overlay)).toContain("你  /plan do something else");
     expect(transcriptText(overlay)).toContain("Slash answer");
   });
 
@@ -4145,10 +4144,10 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(0);
     expect(harness.sentUserMessages).toHaveLength(0);
-    expect(overlay.statusText.text).toContain("Request failed. Thread preserved for retry or follow-up.");
-    expect(transcriptText(overlay)).toContain("You  first question");
+    expect(overlay.statusText.text).toContain("请求失败，线程已保留，可重试或继续追问。");
+    expect(transcriptText(overlay)).toContain("你  first question");
     expect(transcriptText(overlay)).toContain("First answer");
-    expect(transcriptText(overlay)).toContain("You  /plan fail loudly");
+    expect(transcriptText(overlay)).toContain("你  /plan fail loudly");
     expect(transcriptText(overlay)).toContain("❌ Slash dispatch exploded");
     expect(harness.notifications.at(-1)).toEqual({
       message: "Slash dispatch exploded",
@@ -4254,11 +4253,9 @@ describe("btw runtime behavior", () => {
 });
 describe("configurable BTW focus shortcuts", () => {
   it("uses the built-in defaults when PI_BTW_FOCUS_KEYS is unset or blank", () => {
-    expect(resolveBtwFocusShortcuts({})).toEqual(["alt+/", "super+/", "ctrl+alt+w"]);
+    expect(resolveBtwFocusShortcuts({})).toEqual(["ctrl+alt+f"]);
     expect(resolveBtwFocusShortcuts({ PI_BTW_FOCUS_KEYS: "   " })).toEqual([
-      "alt+/",
-      "super+/",
-      "ctrl+alt+w",
+      "ctrl+alt+f",
     ]);
   });
 
@@ -4276,9 +4273,7 @@ describe("configurable BTW focus shortcuts", () => {
 
   it("falls back to defaults when no override entry is usable", () => {
     expect(resolveBtwFocusShortcuts({ PI_BTW_FOCUS_KEYS: "cmd+/, bogus+++" })).toEqual([
-      "alt+/",
-      "super+/",
-      "ctrl+alt+w",
+      "ctrl+alt+f",
     ]);
   });
 
@@ -4295,8 +4290,8 @@ describe("configurable BTW focus shortcuts", () => {
   });
 
   it("describes shortcuts with a human-readable label", () => {
-    expect(describeFocusShortcuts(["alt+/", "super+/", "ctrl+alt+w"])).toBe(
-      "Alt+/, Super+/ or Ctrl+Alt+W",
+    expect(describeFocusShortcuts(["ctrl+alt+f"])).toBe(
+      "Ctrl+Alt+F",
     );
     expect(describeFocusShortcuts(["ctrl+/"])).toBe("Ctrl+/");
     expect(describeFocusShortcuts([])).toBe("");

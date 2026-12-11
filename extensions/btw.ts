@@ -45,18 +45,18 @@ import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExte
 import { createBtwSshWorkspace, type BtwSshWorkspace } from "./btw-ssh-workspace";
 
 export const BTW_COMMANDS = [
-  { name: "btw", description: "Continue a side conversation in a focused BTW modal. Add --save to also persist a visible note." },
-  { name: "side", description: "Alias for /btw: continue a side conversation in a focused BTW modal." },
-  { name: "btw:tangent", description: "Start or continue a contextless BTW tangent in the focused BTW modal." },
-  { name: "btw:ask", description: "Ask a read-only side question: inherits main-session context but exposes only read/grep/find/ls tools." },
-  { name: "btw:new", description: "Start a fresh BTW thread with main-session context. Optionally ask the first question immediately." },
-  { name: "btw:clear", description: "Dismiss the BTW modal/widget and clear the current thread." },
-  { name: "btw:copy", description: "Copy the last BTW answer to the clipboard. Add --all to copy the whole thread." },
-  { name: "btw:compact", description: "Compact the BTW sub-session context. Optionally pass instructions for the summary." },
-  { name: "btw:inject", description: "Inject the full BTW thread into the main agent as a user message." },
-  { name: "btw:summarize", description: "Summarize the BTW thread, then inject the summary into the main agent." },
-  { name: "btw:model", description: "Show, set, or clear the BTW-only model override." },
-  { name: "btw:thinking", description: "Show, set, or clear the BTW-only thinking override." },
+  { name: "btw", description: "在 BTW 弹窗中进行侧聊。加 --save 会同时保存一条可见笔记。" },
+  { name: "side", description: "/btw 的别名：在 BTW 弹窗中进行侧聊。" },
+  { name: "btw:tangent", description: "在 BTW 弹窗中开始或继续一个不带主会话上下文的侧聊。" },
+  { name: "btw:ask", description: "只读侧问：继承主会话上下文，但只提供 read/grep/find/ls 工具。" },
+  { name: "btw:new", description: "新建一个带主会话上下文的 BTW 线程，可立即提出第一个问题。" },
+  { name: "btw:clear", description: "关闭 BTW 弹窗并清空当前线程。" },
+  { name: "btw:copy", description: "把最近一条 BTW 回复复制到剪贴板；加 --all 复制整段线程。" },
+  { name: "btw:compact", description: "压缩 BTW 子会话上下文，可附带压缩指令。" },
+  { name: "btw:inject", description: "把整段 BTW 线程作为用户消息注入主会话。" },
+  { name: "btw:summarize", description: "先总结 BTW 线程，再把总结注入主会话。" },
+  { name: "btw:model", description: "查看、设置或清除只对 BTW 生效的模型覆盖。" },
+  { name: "btw:thinking", description: "查看、设置或清除只对 BTW 生效的思考等级覆盖。" },
 ] as const;
 
 const BTW_MESSAGE_TYPE = "btw-note";
@@ -64,7 +64,7 @@ const BTW_ENTRY_TYPE = "btw-thread-entry";
 const BTW_RESET_TYPE = "btw-thread-reset";
 const BTW_MODEL_OVERRIDE_TYPE = "btw-model-override";
 const BTW_THINKING_OVERRIDE_TYPE = "btw-thinking-override";
-const BTW_DEFAULT_FOCUS_SHORTCUTS: readonly KeyId[] = [Key.alt("/"), Key.super("/"), Key.ctrlAlt("w")];
+const BTW_DEFAULT_FOCUS_SHORTCUTS: readonly KeyId[] = [Key.ctrlAlt("f")];
 const BTW_FOCUS_KEYS_ENV = "PI_BTW_FOCUS_KEYS";
 const BTW_FOCUS_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
 // Mirrors the SpecialKey union in @earendil-works/pi-tui keys.d.ts (lower-cased).
@@ -173,7 +173,7 @@ function matchesBtwFocusShortcut(data: string): boolean {
 }
 
 /** Toggles the overlay between framed "window" width and edge-to-edge "full" width. */
-const BTW_WIDTH_TOGGLE_SHORTCUT: KeyId = Key.alt("w");
+const BTW_WIDTH_TOGGLE_SHORTCUT: KeyId = Key.alt("f");
 
 function matchesBtwWidthToggle(data: string): boolean {
   return matchesKey(data, BTW_WIDTH_TOGGLE_SHORTCUT);
@@ -441,7 +441,7 @@ function extractText(parts: AssistantMessage["content"], type: "text" | "thinkin
 }
 
 function extractAnswer(message: AssistantMessage): string {
-  return extractText(message.content, "text") || "(No text response)";
+  return extractText(message.content, "text") || "（无文本回复）";
 }
 
 function extractThinking(message: AssistantMessage): string {
@@ -470,7 +470,7 @@ function parseBtwModelArgs(args: string):
 
   const parts = trimmed.split(/\s+/);
   if (parts.length !== 3) {
-    return { action: "invalid", message: "Usage: /btw:model <provider> <model> <api> | clear" };
+    return { action: "invalid", message: "用法：/btw:model <provider> <model> <api> | clear" };
   }
 
   const [provider, id, api] = parts;
@@ -830,7 +830,7 @@ function summarizeToolResult(value: unknown, maxLength = 400): { content: string
   }
 
   if (!content) {
-    content = "(no tool output)";
+    content = "（无工具输出）";
   }
 
   const truncated = content.length > maxLength;
@@ -1054,14 +1054,14 @@ function buildOverlayTranscript(
   contentWidth: number,
 ): string[] {
   if (entries.length === 0) {
-    return [theme.fg("dim", "No BTW thread yet. Ask a side question to start one.")];
+    return [theme.fg("dim", "还没有 BTW 线程，提一个侧问即可开始。")];
   }
 
   const lines: string[] = [];
-  const userBadge = buildTranscriptBadge(theme, "You", "userMessageBg", "accent");
-  const thinkingBadge = buildTranscriptBadge(theme, "Thinking", "toolPendingBg", "warning");
-  const toolBadge = buildTranscriptBadge(theme, "Tool", "toolPendingBg", "warning");
-  const assistantBadge = buildTranscriptBadge(theme, "Assistant", "customMessageBg", "success");
+  const userBadge = buildTranscriptBadge(theme, "你", "userMessageBg", "accent");
+  const thinkingBadge = buildTranscriptBadge(theme, "思考", "toolPendingBg", "warning");
+  const toolBadge = buildTranscriptBadge(theme, "工具", "toolPendingBg", "warning");
+  const assistantBadge = buildTranscriptBadge(theme, "回答", "customMessageBg", "success");
   const separator = theme.fg("borderMuted", "────────────────────────────────────────");
   const blockIndent = BTW_BLOCK_INDENT;
   const resultIndent = blockIndent;
@@ -1125,11 +1125,11 @@ function buildOverlayTranscript(
 
   const pushToolResult = (entry: Extract<BtwTranscriptEntry, { type: "tool-result" }>) => {
     const resultHeaderLabel = entry.isError
-      ? theme.fg("error", "↳ error")
+      ? theme.fg("error", "↳ 错误")
       : entry.streaming
-        ? theme.fg("warning", "↳ streaming result")
-        : theme.fg("dim", "↳ result");
-    const truncationLabel = entry.truncated ? theme.fg("dim", " (truncated)") : "";
+        ? theme.fg("warning", "↳ 生成中")
+        : theme.fg("dim", "↳ 结果");
+    const truncationLabel = entry.truncated ? theme.fg("dim", "（已截断）") : "";
     pushStackedBlock(`${resultHeaderLabel}${truncationLabel}`, entry.content, {
       blankBefore: false,
       indent: resultIndent,
@@ -1175,7 +1175,7 @@ function buildOverlayTranscript(
       if (result) {
         pushToolResult(result);
       } else if (!endedTurnIds.has(entry.turnId)) {
-        lines.push(theme.fg("warning", "↳ running…"));
+        lines.push(theme.fg("warning", "↳ 运行中…"));
       }
       continue;
     }
@@ -1250,8 +1250,8 @@ function extractBtwHandoffThread(sessionRuntime: BtwSessionRuntime): BtwHandoffE
   const pushCurrent = () => {
     if (!excludeCurrent && (currentUser || currentAssistant)) {
       exchanges.push({
-        user: currentUser.trim() || "(No user prompt)",
-        assistant: currentAssistant.trim() || "(No assistant response)",
+        user: currentUser.trim() || "（无用户提问）",
+        assistant: currentAssistant.trim() || "（无回复）",
       });
     }
     currentUser = "";
@@ -1323,7 +1323,7 @@ function notifyInlineQuestionRequired(
   ctx: ExtensionCommandContext,
   command: "/btw" | "/btw:tangent" | "/btw:new" | "/btw:ask",
 ): void {
-  notify(ctx, `${command} cannot open its composer outside Pi's TUI. Pass the question inline instead.`, "warning");
+  notify(ctx, `${command} 无法在 Pi TUI 之外打开输入框，请直接在命令后带问题。`, "warning");
 }
 
 function notify(ctx: ExtensionContext | ExtensionCommandContext, message: string, level: "info" | "warning" | "error"): void {
@@ -1339,10 +1339,10 @@ const BTW_BLOCK_INDENT = "    ";
 
 function getOverlayTitle(mode: BtwThreadMode): string {
   if (mode === "tangent") {
-    return "BTW tangent";
+    return "BTW 侧聊";
   }
   if (mode === "readonly") {
-    return "BTW ask · read-only";
+    return "BTW 只读问";
   }
   return "BTW";
 }
@@ -1400,6 +1400,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
   set focused(value: boolean) {
     this._focused = value;
     this.input.focused = value;
+    this.tui.requestRender();
   }
 
   constructor(
@@ -1710,7 +1711,10 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     const lines = [this.borderLine(innerWidth, "top")];
 
-    lines.push(this.frameLine(this.theme.fg("accent", this.theme.bold(this.modeTextValue.trim())), innerWidth));
+    const focusBadge = this._focused
+      ? this.theme.fg("success", "● BTW")
+      : this.theme.fg("dim", "○ main");
+    lines.push(this.frameLine(`${focusBadge} ${this.theme.fg("accent", this.theme.bold(this.modeTextValue.trim()))}`, innerWidth));
     lines.push(this.frameLine(this.theme.fg("dim", summary), innerWidth));
     lines.push(this.ruleLine(innerWidth));
 
@@ -1758,12 +1762,12 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   refresh(): void {
-    this.modeTextValue = `${getOverlayTitle(this.getMode())} · ${this.getWorkspaceLabel()} · hidden thread preserved`;
+    this.modeTextValue = `${getOverlayTitle(this.getMode())} · ${this.getWorkspaceLabel()} · 隐藏线程已保留`;
     this.modeText.setText(this.modeTextValue);
     const entries = this.readTranscriptEntries();
     const exchanges = getCompletedExchangeCount(entries);
-    const active = hasStreamingTranscriptEntry(entries) ? " · streaming" : " · idle";
-    this.summaryTextValue = `${exchanges} exchange${exchanges === 1 ? "" : "s"}${active}`;
+    const active = hasStreamingTranscriptEntry(entries) ? " · 生成中" : " · 空闲";
+    this.summaryTextValue = `${exchanges} 轮对话${active}`;
     this.summaryText.setText(this.summaryTextValue);
 
     this.rebuildTranscriptLines();
@@ -1772,10 +1776,10 @@ export class BtwOverlayComponent extends Container implements Focusable {
       this.transcript.addChild(new Text(line, 1, 0));
     }
 
-    const status = this.getStatus() ?? "Ready. Enter submits; Escape dismisses without clearing.";
+    const status = this.getStatus() ?? "就绪。Enter 提交；Esc 关闭但保留线程。";
     this.statusTextValue = status;
     this.statusText.setText(this.statusTextValue);
-    this.hintsTextValue = `↑↓ select/scroll · Tab complete · Enter · ${BTW_FOCUS_SHORTCUTS_LABEL} focus · Alt+w width · Esc`;
+    this.hintsTextValue = `↑↓ 选择/滚动 · Tab 补全 · Enter 提交 · ${BTW_FOCUS_SHORTCUTS_LABEL} 聚焦 · Alt+f 宽度 · Esc`;
     this.hintsText.setText(this.hintsTextValue);
     this.tui.requestRender();
   }
@@ -1884,8 +1888,8 @@ export default function (pi: ExtensionAPI) {
     }
     setOverlayStatus(
       overlayWidthMode === "full"
-        ? "Full-width mode. Shift+drag now selects only the dialog. Alt+w to restore the window."
-        : "Window mode. Alt+w switches to full-width for clean copy selection.",
+        ? "满宽模式。Shift+拖选只选中弹窗内容，Alt+f 恢复窗口。"
+        : "窗口模式。Alt+f 切换满宽，方便干净复制。",
       ctx,
     );
   }
@@ -1927,17 +1931,17 @@ export default function (pi: ExtensionAPI) {
     applyTranscriptEvent(transcriptState, event);
 
     if (event.type === "tool_execution_start") {
-      setOverlayStatus(`⏳ running tool: ${event.toolName}`, ctx);
+      setOverlayStatus(`⏳ 正在运行工具：${event.toolName}`, ctx);
       return;
     }
 
     if (event.type === "tool_execution_end") {
-      setOverlayStatus(sessionRuntime.session.isStreaming ? `⏳ running tool: ${event.toolName}` : "⏳ streaming...", ctx);
+      setOverlayStatus(sessionRuntime.session.isStreaming ? `⏳ 正在运行工具：${event.toolName}` : "⏳ 生成中…", ctx);
       return;
     }
 
     if (event.type === "turn_end") {
-      setOverlayStatus("⏳ streaming...", ctx);
+      setOverlayStatus("⏳ 生成中…", ctx);
       return;
     }
 
@@ -1999,7 +2003,7 @@ export default function (pi: ExtensionAPI) {
       onError: (error) => {
         const message = `${error.extensionPath}: ${error.error}`;
         if (starting) startupErrors.push(message);
-        else notify(ctx, `BTW extension error: ${message}`, "error");
+        else notify(ctx, `BTW 扩展错误：${message}`, "error");
       },
     });
     starting = false;
@@ -2038,10 +2042,10 @@ export default function (pi: ExtensionAPI) {
   async function dismissOrAbortOverlaySession(): Promise<void> {
     const sessionRuntime = activeBtwSession;
     if (sessionRuntime?.session.isStreaming && !sessionRuntime.abortPromise) {
-      setOverlayStatus("⏹ Aborting. Press Esc again to dismiss the BTW overlay.");
+      setOverlayStatus("⏹ 正在中止。再按一次 Esc 关闭 BTW 弹窗。");
       await requestBtwSessionAbort(sessionRuntime);
       if (activeBtwSession === sessionRuntime && overlayRuntime) {
-        setOverlayStatus("⏹ Aborted. Press Esc again to dismiss the BTW overlay.");
+        setOverlayStatus("⏹ 已中止。再按一次 Esc 关闭 BTW 弹窗。");
       }
       return;
     }
@@ -2066,7 +2070,7 @@ export default function (pi: ExtensionAPI) {
         ? `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials. Falling back to main model ${formatModelRef(
             ctx.model,
           )}.`
-        : `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials, and no main model is active.`;
+        : `Configured BTW model ${formatModelRef(btwModelOverride)} 没有凭据，且没有可用的主会话模型。`;
       if (notifyOnFallback) {
         notify(ctx, fallbackReason, "warning");
       }
@@ -2123,25 +2127,25 @@ export default function (pi: ExtensionAPI) {
   function describeResolvedModel(settings: ResolvedBtwSettings): string {
     if (!settings.model) {
       if (settings.configuredModelOverride && settings.fallbackReason) {
-        return `BTW model unavailable. ${settings.fallbackReason}`;
+        return `BTW 模型不可用。${settings.fallbackReason}`;
       }
-      return "BTW model unavailable. No active model selected.";
+      return "BTW 模型不可用。未选择可用模型。";
     }
 
     const source =
       settings.modelSource === "override"
-        ? "override"
+        ? "覆盖"
         : settings.configuredModelOverride
-          ? "inherited fallback"
-          : "inherits main thread";
-    return `BTW model: ${formatModelRef(settings.model)} (${source}).${
+          ? "继承兜底"
+          : "继承主线程";
+    return `BTW 模型：${formatModelRef(settings.model)} (${source}).${
       settings.fallbackReason ? ` ${settings.fallbackReason}` : ""
     }`;
   }
 
   function describeResolvedThinking(settings: ResolvedBtwSettings): string {
-    const source = settings.thinkingSource === "override" ? "override" : "inherits main thread";
-    return `BTW thinking: ${settings.thinkingLevel} (${source}).`;
+    const source = settings.thinkingSource === "override" ? "覆盖" : "继承主线程";
+    return `BTW 思考：${settings.thinkingLevel} (${source}).`;
   }
 
   async function setBtwModelOverride(ctx: ExtensionCommandContext, nextModel: SessionModel | null): Promise<void> {
@@ -2154,8 +2158,8 @@ export default function (pi: ExtensionAPI) {
     await disposeBtwSession();
     const settings = await resolveBtwSettings(ctx);
     const message = nextModel
-      ? `BTW model override set to ${formatModelRef(nextModel)}.`
-      : "BTW model override cleared. BTW now inherits the main thread model.";
+      ? `BTW 模型覆盖已设为 ${formatModelRef(nextModel)}.`
+      : "BTW 模型覆盖已清除，现在继承主线程模型。";
     setOverlayStatus(message, ctx);
     notify(ctx, `${message} ${describeResolvedModel(settings)}`, "info");
   }
@@ -2173,8 +2177,8 @@ export default function (pi: ExtensionAPI) {
     await disposeBtwSession();
     const settings = await resolveBtwSettings(ctx);
     const message = nextThinkingLevel
-      ? `BTW thinking override set to ${nextThinkingLevel}.`
-      : "BTW thinking override cleared. BTW now inherits the main thread thinking level.";
+      ? `BTW 思考等级已设为 ${nextThinkingLevel}.`
+      : "BTW 思考等级已清除，现在继承主线程设置。";
     setOverlayStatus(message, ctx);
     notify(ctx, `${message} ${describeResolvedThinking(settings)}`, "info");
   }
@@ -2185,7 +2189,7 @@ export default function (pi: ExtensionAPI) {
     settings: ResolvedBtwSettings,
   ): Promise<BtwSessionRuntime> {
     if (!settings.model) {
-      throw new Error(settings.fallbackReason || "No active model selected.");
+      throw new Error(settings.fallbackReason || "未选择可用模型。");
     }
 
     const agentDir = getAgentDir();
@@ -2222,7 +2226,7 @@ export default function (pi: ExtensionAPI) {
     const workspaceIdentity = workspace?.identity ?? `local:${ctx.cwd}`;
     if (pendingThread.some((entry) => (entry.workspaceIdentity ?? `local:${ctx.cwd}`) !== workspaceIdentity)) {
       await workspace?.dispose();
-      throw new Error("BTW workspace differs from its saved thread. Run /btw:clear before continuing.");
+      throw new Error("BTW 工作区与已保存的线程不一致，继续前请先运行 /btw:clear。");
     }
     let childSession: AgentSession | undefined;
     const sessionOptions: CreateAgentSessionOptions = {
@@ -2260,7 +2264,7 @@ export default function (pi: ExtensionAPI) {
           for (const extension of extensionsResult.extensions) {
             for (const name of extension.tools.keys()) {
               if (builtinNames.has(name) || extensionNames.has(name)) {
-                throw new Error(`BTW extension tool name collision: ${name}.`);
+                throw new Error(`BTW 扩展工具名冲突：${name}.`);
               }
               extensionNames.add(name);
             }
@@ -2327,7 +2331,7 @@ export default function (pi: ExtensionAPI) {
       activeBtwSession = created;
     } catch (error) {
       if (generation !== btwLifecycleGeneration) return null;
-      const message = `Could not start BTW session: ${error instanceof Error ? error.message : String(error)}`;
+      const message = `无法启动 BTW 会话：${error instanceof Error ? error.message : String(error)}`;
       setOverlayStatus(message, ctx);
       notify(ctx, message, "error");
       return null;
@@ -2516,9 +2520,9 @@ export default function (pi: ExtensionAPI) {
         await startBtw(ctx, question, save, "contextual");
       } else {
         await ensureBtwSession(ctx, "contextual");
-        setOverlayStatus("Started a fresh BTW thread.", ctx);
+        setOverlayStatus("已新建 BTW 线程。", ctx);
         await ensureOverlay(ctx);
-        notify(ctx, "Started a fresh BTW thread.", "info");
+        notify(ctx, "已新建 BTW 线程。", "info");
       }
       return true;
     }
@@ -2526,7 +2530,7 @@ export default function (pi: ExtensionAPI) {
     if (name === "btw:clear") {
       await resetThread(ctx);
       dismissOverlay();
-      notify(ctx, "Cleared BTW thread.", "info");
+      notify(ctx, "已清空 BTW 线程。", "info");
       return true;
     }
 
@@ -2538,7 +2542,7 @@ export default function (pi: ExtensionAPI) {
       const text = copyAll ? formatThread(thread) : (pendingThread.at(-1)?.answer.trim() ?? "");
 
       if (!text) {
-        notify(ctx, copyAll ? "No BTW thread to copy." : "No BTW answer to copy yet.", "warning");
+        notify(ctx, copyAll ? "没有可复制的 BTW 线程。" : "还没有可复制的 BTW 回复。", "warning");
         return true;
       }
 
@@ -2546,11 +2550,11 @@ export default function (pi: ExtensionAPI) {
         await copyToClipboard(text);
         const message = copyAll
           ? `Copied the BTW thread (${thread.length} exchange${thread.length === 1 ? "" : "s"}) to the clipboard.`
-          : "Copied the last BTW answer to the clipboard.";
+          : "已复制最近一条 BTW 回复到剪贴板。";
         setOverlayStatus(message, ctx);
         notify(ctx, message, "info");
       } catch (error) {
-        const message = `Could not copy to the clipboard: ${error instanceof Error ? error.message : String(error)}`;
+        const message = `复制到剪贴板失败：${error instanceof Error ? error.message : String(error)}`;
         setOverlayStatus(message, ctx);
         notify(ctx, message, "error");
       }
@@ -2560,22 +2564,22 @@ export default function (pi: ExtensionAPI) {
     if (name === "btw:compact") {
       await btwSubmissionQueue;
       if (pendingThread.length === 0 && !activeBtwSession) {
-        notify(ctx, "No BTW thread to compact.", "warning");
+        notify(ctx, "没有可压缩的 BTW 线程。", "warning");
         return true;
       }
 
       if (activeBtwSession?.compactionPromise) {
-        notify(ctx, "A compaction is already running.", "warning");
+        notify(ctx, "已有压缩任务在运行。", "warning");
         return true;
       }
 
-      setOverlayStatus("⏳ compacting the BTW context...", ctx);
+      setOverlayStatus("⏳ 正在压缩 BTW 上下文…", ctx);
       await ensureOverlay(ctx);
 
       try {
         const sessionRuntime = activeBtwSession ?? (await ensureBtwSession(ctx, pendingMode));
         if (!sessionRuntime) {
-          const message = "Compaction failed. Thread preserved.";
+          const message = "压缩失败，线程已保留。";
           setOverlayStatus(message, ctx);
           notify(ctx, message, "error");
           return true;
@@ -2583,12 +2587,12 @@ export default function (pi: ExtensionAPI) {
         await sessionRuntime.promptQueue;
         await sessionRuntime.abortPromise;
         if (activeBtwSession !== sessionRuntime) {
-          throw new Error("BTW session closed before compaction completed.");
+          throw new Error("BTW 会话在压缩完成前已关闭。");
         }
 
         const compaction = sessionRuntime.session.compact(trimmedArgs || undefined);
         // Publish the in-flight compaction before awaiting it so a turn submitted now
-        // queues behind it instead of hitting pi's "compaction in progress" rejection.
+        // queues behind it instead of hitting pi's "压缩进行中" rejection.
         sessionRuntime.compactionPromise = compaction.then(
           () => {},
           () => {},
@@ -2602,21 +2606,21 @@ export default function (pi: ExtensionAPI) {
         // The hidden thread is the source of truth for handoff from now on: compaction
         // replaces the child's messages, so the seeded offset no longer lines up.
         sessionRuntime.compacted = true;
-        const message = "Compacted the BTW session context. Hidden thread preserved.";
+        const message = "已压缩 BTW 会话上下文，隐藏线程已保留。";
         setOverlayStatus(message, ctx);
         notify(ctx, message, "info");
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         if (/Nothing to compact/i.test(errorMessage)) {
-          const message = "The BTW thread is too small to compact. Thread preserved.";
+          const message = "BTW 线程太短，无需压缩。线程已保留。";
           setOverlayStatus(message, ctx);
           notify(ctx, message, "warning");
         } else if (/Already compacted/i.test(errorMessage)) {
-          const message = "This BTW thread is already compacted.";
+          const message = "这个 BTW 线程已经压缩过了。";
           setOverlayStatus(message, ctx);
           notify(ctx, message, "warning");
         } else {
-          setOverlayStatus("Compaction failed. Thread preserved.", ctx);
+          setOverlayStatus("压缩失败，线程已保留。", ctx);
           notify(ctx, errorMessage, "error");
         }
       }
@@ -2646,7 +2650,7 @@ export default function (pi: ExtensionAPI) {
       const ref = parsed.model;
       const resolved = ctx.modelRegistry.find(ref.provider, ref.id);
       if (!resolved) {
-        const message = `Unknown model ${ref.provider}/${ref.id}. Use /login or /models to add it before setting it as the BTW override.`;
+        const message = `未知模型 ${ref.provider}/${ref.id}. 请先用 /login 或 /models 添加，再设为 BTW 覆盖模型。`;
         setOverlayStatus(message, ctx);
         notify(ctx, message, "error");
         return true;
@@ -2672,19 +2676,19 @@ export default function (pi: ExtensionAPI) {
     if (name === "btw:inject") {
       await btwSubmissionQueue;
       if (pendingThread.length === 0) {
-        notify(ctx, "No BTW thread to inject.", "warning");
+        notify(ctx, "没有可注入的 BTW 线程。", "warning");
         return true;
       }
 
-      setOverlayStatus("⏳ injecting into the main session...", ctx);
+      setOverlayStatus("⏳ 正在注入主会话…", ctx);
       await ensureOverlay(ctx);
 
       try {
         const { thread } = await getBtwHandoffThread(ctx);
         const instructions = trimmedArgs;
         const content = instructions
-          ? `Here is a side conversation I had. ${instructions}\n\n${formatThread(thread)}`
-          : `Here is a side conversation I had for additional context:\n\n${formatThread(thread)}`;
+          ? `这是我刚才的一段侧聊，请参考：${instructions}\n\n${formatThread(thread)}`
+          : `这是我刚才的一段侧聊，作为补充上下文：\n\n${formatThread(thread)}`;
 
         sendThreadToMain(ctx, content);
         const count = thread.length;
@@ -2692,7 +2696,7 @@ export default function (pi: ExtensionAPI) {
         dismissOverlay();
         notify(ctx, `Injected BTW thread (${count} exchange${count === 1 ? "" : "s"}).`, "info");
       } catch (error) {
-        setOverlayStatus("Inject failed. Thread preserved for retry or summarize.", ctx);
+        setOverlayStatus("注入失败，线程已保留，可重试或改用总结。", ctx);
         notify(ctx, error instanceof Error ? error.message : String(error), "error");
       }
       return true;
@@ -2701,11 +2705,11 @@ export default function (pi: ExtensionAPI) {
     if (name === "btw:summarize") {
       await btwSubmissionQueue;
       if (pendingThread.length === 0) {
-        notify(ctx, "No BTW thread to summarize.", "warning");
+        notify(ctx, "没有可总结的 BTW 线程。", "warning");
         return true;
       }
 
-      setOverlayStatus("⏳ summarizing...", ctx);
+      setOverlayStatus("⏳ 正在总结…", ctx);
       await ensureOverlay(ctx);
 
       try {
@@ -2713,8 +2717,8 @@ export default function (pi: ExtensionAPI) {
         const summary = await summarizeThread(ctx, thread);
         const instructions = trimmedArgs;
         const content = instructions
-          ? `Here is a summary of a side conversation I had. ${instructions}\n\n${summary}`
-          : `Here is a summary of a side conversation I had:\n\n${summary}`;
+          ? `这是我刚才一段侧聊的总结，请参考：${instructions}\n\n${summary}`
+          : `这是我刚才一段侧聊的总结：\n\n${summary}`;
 
         sendThreadToMain(ctx, content);
         const count = thread.length;
@@ -2722,7 +2726,7 @@ export default function (pi: ExtensionAPI) {
         dismissOverlay();
         notify(ctx, `Injected BTW summary (${count} exchange${count === 1 ? "" : "s"}).`, "info");
       } catch (error) {
-        setOverlayStatus("Summarize failed. Thread preserved for retry or injection.", ctx);
+        setOverlayStatus("总结失败，线程已保留，可重试或直接注入。", ctx);
         notify(ctx, error instanceof Error ? error.message : String(error), "error");
       }
       return true;
@@ -2747,12 +2751,12 @@ export default function (pi: ExtensionAPI) {
   async function submitFromOverlay(ctx: ExtensionCommandContext | ExtensionContext, value: string): Promise<void> {
     const question = value.trim();
     if (!question) {
-      setOverlayStatus("Enter a BTW prompt before submitting.", ctx);
+      setOverlayStatus("提交前请先输入 BTW 内容。", ctx);
       return;
     }
 
     if (!("getSystemPrompt" in ctx)) {
-      setOverlayStatus("BTW overlay submit requires a command context. Reopen BTW from a command.", ctx);
+      setOverlayStatus("BTW 弹窗提交需要命令上下文，请通过命令重新打开 BTW。", ctx);
       return;
     }
 
@@ -2765,7 +2769,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     setOverlayDraft("");
-    setOverlayStatus("⏳ streaming...", ctx);
+    setOverlayStatus("⏳ 生成中…", ctx);
     syncUi(ctx);
     await runBtw(cmdCtx, question, false, pendingMode);
   }
@@ -2909,7 +2913,7 @@ export default function (pi: ExtensionAPI) {
     }
     const model = settings.model;
     if (!model) {
-      const message = settings.fallbackReason || "No active model selected.";
+      const message = settings.fallbackReason || "未选择可用模型。";
       setOverlayStatus(message, ctx);
       notify(ctx, message, "error");
       return;
@@ -2920,7 +2924,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     if (!hasUsableModelAuth(ctx, model, auth)) {
-      const message = auth.ok ? `No credentials available for ${model.provider}/${model.id}.` : auth.error;
+      const message = auth.ok ? `没有可用凭据：${model.provider}/${model.id}.` : auth.error;
       setOverlayStatus(message, ctx);
       notify(ctx, message, "error");
       await ensureOverlay(ctx);
@@ -2952,7 +2956,7 @@ export default function (pi: ExtensionAPI) {
     sessionRuntime.promptQueue = previousPromptTurns.then(() => currentPromptTurn);
 
     if (session.isStreaming || sessionRuntime.abortPromise) {
-      setOverlayStatus("⏳ waiting for the current BTW turn to finish...", ctx);
+      setOverlayStatus("⏳ 正在等待当前 BTW 轮次结束…", ctx);
     }
     await previousPromptTurns;
     if (activeBtwSession !== sessionRuntime) {
@@ -2961,7 +2965,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     if (sessionRuntime.abortPromise) {
-      setOverlayStatus("⏳ waiting for cancellation to finish...", ctx);
+      setOverlayStatus("⏳ 正在等待取消完成…", ctx);
       await sessionRuntime.abortPromise;
       if (activeBtwSession !== sessionRuntime) {
         releasePromptTurn();
@@ -2982,7 +2986,7 @@ export default function (pi: ExtensionAPI) {
     }
 
     sessionRuntime.abortPromise = undefined;
-    setOverlayStatus("⏳ streaming...", ctx);
+    setOverlayStatus("⏳ 生成中…", ctx);
     await ensureOverlay(ctx);
 
     try {
@@ -2994,16 +2998,16 @@ export default function (pi: ExtensionAPI) {
 
       const response = getLastAssistantMessage(session);
       if (!response) {
-        throw new Error("BTW request finished without a response.");
+        throw new Error("BTW 请求结束但没有返回内容。");
       }
       if (response.stopReason === "aborted") {
         const abortedTurnId = transcriptState.currentTurnId ?? transcriptState.lastTurnId;
         finishTranscriptTurn(transcriptState, abortedTurnId, "aborted");
-        setOverlayStatus("⏹ Aborted. Press Esc again to dismiss the BTW overlay.", ctx);
+        setOverlayStatus("⏹ 已中止。再按一次 Esc 关闭 BTW 弹窗。", ctx);
         return;
       }
       if (response.stopReason === "error") {
-        throw new Error(explainProviderOwnershipError(response.errorMessage || "BTW request failed."));
+        throw new Error(explainProviderOwnershipError(response.errorMessage || "BTW 请求失败。"));
       }
 
       const completedTurnId = transcriptState.lastTurnId ?? transcriptState.currentTurnId;
@@ -3032,18 +3036,18 @@ export default function (pi: ExtensionAPI) {
       if (!overlayAvailable) {
         const message =
           saveState === "queued"
-            ? "BTW response queued to display after the current turn finishes."
-            : "Displayed BTW response in the session.";
+            ? "BTW 回复已排队，将在当前轮次结束后显示。"
+            : "已在会话中显示 BTW 回复。";
         notify(ctx, message, "info");
         setOverlayStatus(message, ctx);
       } else if (saveState === "saved") {
-        notify(ctx, "Saved BTW note to the session.", "info");
-        setOverlayStatus("Saved BTW note to the session.", ctx);
+        notify(ctx, "已保存 BTW 笔记到会话。", "info");
+        setOverlayStatus("已保存 BTW 笔记到会话。", ctx);
       } else if (saveState === "queued") {
-        notify(ctx, "BTW note queued to save after the current turn finishes.", "info");
-        setOverlayStatus("BTW note queued to save after the current turn finishes.", ctx);
+        notify(ctx, "BTW 笔记已排队，将在当前轮次结束后保存。", "info");
+        setOverlayStatus("BTW 笔记已排队，将在当前轮次结束后保存。", ctx);
       } else {
-        setOverlayStatus("Ready for a follow-up. Hidden BTW thread updated.", ctx);
+        setOverlayStatus("可以继续追问了，隐藏 BTW 线程已更新。", ctx);
       }
     } catch (error) {
       if (!isCurrentGeneration()) {
@@ -3051,7 +3055,7 @@ export default function (pi: ExtensionAPI) {
       }
       const errorMessage = error instanceof Error ? error.message : String(error);
       setTranscriptFailure(transcriptState, errorMessage);
-      setOverlayStatus("Request failed. Thread preserved for retry or follow-up.", ctx);
+      setOverlayStatus("请求失败，线程已保留，可重试或继续追问。", ctx);
       notify(ctx, errorMessage, "error");
       await disposeBtwSession();
     } finally {
@@ -3079,7 +3083,7 @@ export default function (pi: ExtensionAPI) {
       await pendingAbort;
       await pendingCompaction;
       if (activeBtwSession !== sessionRuntime) {
-        throw new Error("BTW session closed before handoff completed.");
+        throw new Error("BTW 会话在交接完成前已关闭。");
       }
     }
 
@@ -3087,7 +3091,7 @@ export default function (pi: ExtensionAPI) {
     const resolvedThread = thread.length > 0 ? thread : getPendingThreadForHandoff();
 
     if (resolvedThread.length === 0) {
-      throw new Error("No BTW thread available for handoff.");
+      throw new Error("没有可交接的 BTW 线程。");
     }
 
     return { sessionRuntime, thread: resolvedThread };
@@ -3097,12 +3101,12 @@ export default function (pi: ExtensionAPI) {
     const settings = await resolveBtwSettings(ctx, true);
     const model = settings.model;
     if (!model) {
-      throw new Error(settings.fallbackReason || "No active model selected.");
+      throw new Error(settings.fallbackReason || "未选择可用模型。");
     }
 
     const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
     if (!hasUsableModelAuth(ctx, model, auth)) {
-      throw new Error(auth.ok ? `No credentials available for ${model.provider}/${model.id}.` : auth.error);
+      throw new Error(auth.ok ? `没有可用凭据：${model.provider}/${model.id}.` : auth.error);
     }
 
     const modelRuntimeOptions = await createBtwModelRuntimeOptions(ctx, model);
@@ -3142,13 +3146,13 @@ export default function (pi: ExtensionAPI) {
 
       const response = getLastAssistantMessage(session);
       if (!response) {
-        throw new Error("BTW summarize finished without a response.");
+        throw new Error("BTW 总结结束但没有返回内容。");
       }
       if (response.stopReason === "error") {
-        throw new Error(explainProviderOwnershipError(response.errorMessage || "Failed to summarize BTW thread."));
+        throw new Error(explainProviderOwnershipError(response.errorMessage || "总结 BTW 线程失败。"));
       }
       if (response.stopReason === "aborted") {
-        throw new Error("BTW summarize aborted.");
+        throw new Error("BTW 总结已中止。");
       }
 
       return extractAnswer(response);
@@ -3176,7 +3180,7 @@ export default function (pi: ExtensionAPI) {
       ? buildBtwMessageContent(details.question, details.answer)
       : typeof message.content === "string"
         ? message.content
-        : "[non-text btw message]";
+        : "[非文本 BTW 消息]";
 
     const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
     box.addChild(new Text(theme.fg("accent", theme.bold("[BTW]")), 0, 0));
@@ -3191,7 +3195,7 @@ export default function (pi: ExtensionAPI) {
         new Text(
           theme.fg(
             "dim",
-            `model: ${details.provider}/${details.model} (${details.api ?? "openai-responses"}) · thinking: ${details.thinkingLevel}`,
+            `模型：${details.provider}/${details.model} (${details.api ?? "openai-responses"}) · 思考：${details.thinkingLevel}`,
           ),
           0,
           0,
@@ -3203,7 +3207,7 @@ export default function (pi: ExtensionAPI) {
           new Text(
             theme.fg(
               "dim",
-              `tokens: in ${details.usage.input} · out ${details.usage.output} · total ${details.usage.totalTokens}`,
+              `token：输入 ${details.usage.input} · 输出 ${details.usage.output} · 合计 ${details.usage.totalTokens}`,
             ),
             0,
             0,
@@ -3242,7 +3246,7 @@ export default function (pi: ExtensionAPI) {
 
   for (const shortcut of BTW_FOCUS_SHORTCUTS) {
     pi.registerShortcut(shortcut, {
-      description: "Toggle BTW overlay focus while leaving it open.",
+      description: "在保持弹窗打开的情况下切换焦点。",
       handler: async (_ctx) => {
         toggleOverlayFocus();
       },
@@ -3250,7 +3254,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerShortcut(BTW_WIDTH_TOGGLE_SHORTCUT, {
-    description: "Toggle the BTW overlay between window and full-width layouts.",
+    description: "在窗口宽度和满宽之间切换 BTW 弹窗。",
     handler: async () => {
       if (!overlayRuntime || !lastUiContext) {
         return;
