@@ -3861,20 +3861,39 @@ dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full o
     await harness.runSessionStart();
     await harness.command("btw", "first question");
     const overlay = harness.latestOverlayComponent();
-    const scrollSpan = () => {
-      const match = paintedFrame(overlay).match(/↑(\d+) ↓(\d+)/);
+    const draft = "kept draft";
+    overlay.setDraft(draft);
+    const viewport = () => {
+      const lines = overlay.render(80) as string[];
+      const match = lines[2].match(/↑(\d+) ↓(\d+)/);
       if (!match) throw new Error("Expected the transcript scroll summary");
-      return { above: Number(match[1]), below: Number(match[2]) };
+      const answerRows = lines.join("\n").match(/answer line \d{2}/g) ?? [];
+      return { height: lines.length, above: Number(match[1]), below: Number(match[2]), answerRows };
     };
 
+    // 测试桩的 requestRender 不会绘制；先画出尾随位置，再模拟上键。
+    const following = viewport();
+    expect(following).toMatchObject({ height: 18, below: 0 });
+    expect(following.answerRows.at(-1)).toBe("answer line 40");
+
     overlay.handleInput("\x1b[A");
-    const pausedPosition = scrollSpan();
+    const pausedPosition = viewport();
+    expect(pausedPosition.above).toBe(following.above - 1);
     expect(pausedPosition.below).toBe(1);
+    expect(pausedPosition.answerRows.at(-1)).toBe("answer line 39");
+    const anchor = pausedPosition.answerRows[0];
+    expect(anchor).toBeDefined();
 
     overlay.handleInput("\x1bh");
-    scrollSpan();
+    const fullPosition = viewport();
+    expect(fullPosition).toMatchObject({ height: 23, above: pausedPosition.above, below: 0 });
+    expect(fullPosition.answerRows[0]).toBe(anchor);
+    expect(fullPosition.answerRows.at(-1)).toBe("answer line 40");
+    expect(overlay.getDraft()).toBe(draft);
+
     overlay.handleInput("\x1bh");
-    expect(scrollSpan()).toEqual(pausedPosition);
+    expect(viewport()).toEqual(pausedPosition);
+    expect(overlay.getDraft()).toBe(draft);
   });
 
   it("keeps the BTW modal at a fixed reading height, uses one frame color, and preserves stacked body indentation", async () => {
@@ -5113,7 +5132,10 @@ describe("configurable BTW focus shortcuts and layout bindings end to end", () =
       await harness.runSessionStart();
       await harness.command("btw", "overlay question");
       expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "78%" });
-      expect(hintsText(harness.latestOverlayComponent())).not.toContain("Alt+F");
+      const windowHints = hintsText(harness.latestOverlayComponent()).split(" · ");
+      expect(windowHints).toContain("Ctrl+Alt+F 切换焦点");
+      expect(windowHints).toContain("Ctrl+B 宽度");
+      expect(windowHints.map((hint) => hint.split(" ")[0])).not.toContain("Alt+F");
 
       await harness.shortcut("alt+x");
       await flushAsyncWork();
