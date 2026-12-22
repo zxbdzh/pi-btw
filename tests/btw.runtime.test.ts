@@ -2,14 +2,22 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, RegisteredCommand } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import btwExtension, {
-  describeFocusShortcuts,
   explainProviderOwnershipError,
-  isValidFocusShortcut,
-  resolveBtwFocusShortcuts,
+  formatToolPreview,
+  getBtwDialogRows,
 } from "../extensions/btw";
+import { pinTerminalRows, setTerminalRows } from "./helpers/overlay-harness";
+
+// Bindings resolve when the extension loads, so drop any developer-shell override first.
+vi.hoisted(() => {
+  delete process.env.PI_BTW_FOCUS_KEYS;
+  delete process.env.PI_BTW_WIDTH_KEYS;
+  delete process.env.PI_BTW_HEIGHT_KEYS;
+});
 
 const {
   copyToClipboardMock,
@@ -483,6 +491,17 @@ function createMockAgentSession(options: any) {
           continue;
         }
 
+        if (event.type === "tool_execution_update") {
+          emit({
+            type: "tool_execution_update",
+            toolCallId: event.toolCallId ?? `call-${record.promptCalls.length}`,
+            toolName: event.toolName,
+            args: event.args ?? {},
+            partialResult: event.partialResult,
+          });
+          continue;
+        }
+
         if (event.type === "tool_execution_end") {
           toolResults.push({ toolName: event.toolName, result: event.result, isError: event.isError ?? false });
           emit({
@@ -557,13 +576,38 @@ async function settleBtwTurn() {
   for (let i = 0; i < 5; i++) await flushAsyncWork();
 }
 
+// The dialog sizes itself from the terminal, so the suite pins one; setTerminalRows() overrides it.
+const BTW_TEST_TERMINAL_ROWS = 40;
+
 function getCustomEntries(entries: SessionEntry[], customType: string): CustomEntry[] {
   return entries.filter((entry): entry is CustomEntry => entry.type === "custom" && entry.customType === customType);
 }
 
+// The raw strings render() paints; paintedFrame() below shows the final frame.
+function modeText(overlay: any): string {
+  return overlay["modeTextValue"];
+}
+
+function summaryText(overlay: any): string {
+  return overlay["summaryTextValue"];
+}
+
+function statusText(overlay: any): string {
+  return overlay["statusTextValue"];
+}
+
+function hintsText(overlay: any): string {
+  return overlay["hintsTextValue"];
+}
+
+/** The frame the terminal would show, so wrap/viewport bugs cannot hide. */
+function paintedFrame(overlay: any, width = 80): string {
+  return (overlay.render(width) as string[]).join("\n");
+}
+
 function transcriptText(overlay: any): string {
   overlay.refresh();
-  return overlay.transcript.children.map((child: any) => child.text).join("\n");
+  return overlay["transcriptRows"].map((row: any) => row.text).join("\n");
 }
 
 function transcriptEntries(overlay: any) {
@@ -589,6 +633,11 @@ function createHarness(
     keybindingMatches?: (data: string, id: string) => boolean;
     tuiMode?: "regular" | "fullscreen";
     contextMode?: "tui" | "rpc" | "json" | "print";
+    /**
+     * Extension instance to install instead of the shared default-bound import. Shortcut bindings
+     * resolve once per module instance, so configured PI_BTW_*_KEYS lists need their own import.
+     */
+    extension?: (api: ExtensionAPI) => void;
   } = {},
 ) {
   const commands = new Map<string, RegisteredCommand>();
@@ -605,7 +654,14 @@ function createHarness(
   const terminalWrites: string[] = [];
   const tui = {
     requestRender: vi.fn(),
-    terminal: { write: (data: string) => terminalWrites.push(data) },
+    // The overlay sizes itself from the live terminal first, so the fake reports the pinned rows
+    // rather than leaving the field off and forcing every height test down the stdout fallback.
+    terminal: {
+      write: (data: string) => terminalWrites.push(data),
+      get rows() {
+        return process.stdout.rows;
+      },
+    },
     mode: options.tuiMode,
   };
   const theme = options.theme ?? {
@@ -614,8 +670,12 @@ function createHarness(
     italic: (text: string) => text,
     bold: (text: string) => text,
   };
+  const keybindingMatches = options.keybindingMatches ?? ((_data: string, _id: string) => false);
   const keybindings = {
-    matches: options.keybindingMatches ?? ((_data: string, _id: string) => false),
+    matches: keybindingMatches,
+    // Bind ctrl+t only for actions this fake can match, so the overlay never
+    // hints a key that its own matches() would refuse.
+    getKeys: (id: string) => (keybindingMatches("\x14", id) ? ["ctrl+t"] : []),
   };
 
   const sessionManager = {
@@ -628,6 +688,7 @@ function createHarness(
   let idle = true;
   let hasCredentials = true;
   let mainThinkingLevel: string = "off";
+  let hideThinkingBlockSetting = false;
   let credentialSource: string | undefined;
   let authResolver: ((model: { provider: string; id: string; api: string }) => TestAuthResult | Promise<TestAuthResult>) | null = null;
   let configuredAuthResolver: ((model: { provider: string; id: string; api: string }) => boolean) | null = null;
@@ -725,10 +786,11 @@ function createHarness(
     setModel: vi.fn(async () => true) as any,
     getThinkingLevel: vi.fn(() => mainThinkingLevel) as any,
     setThinkingLevel: vi.fn() as any,
+    getSettings: vi.fn(() => ({ hideThinkingBlock: hideThinkingBlockSetting })) as any,
     registerProvider: vi.fn() as any,
   } as unknown as ExtensionAPI;
 
-  btwExtension(api);
+  (options.extension ?? btwExtension)(api);
 
   const baseCtx = {
     cwd: "/test/project",
@@ -850,6 +912,8 @@ function createHarness(
 
   return {
     api,
+    commands,
+    shortcuts,
     entries,
     messageRenderers,
     notifications,
@@ -889,6 +953,9 @@ function createHarness(
     setMainThinkingLevel(value: string) {
       mainThinkingLevel = value;
     },
+    setHideThinkingBlock(value: boolean) {
+      hideThinkingBlockSetting = value;
+    },
     /** Register a model so ctx.modelRegistry.find(provider, id) returns it (with the given api). */
     registerModel(provider: string, id: string, api: string) {
       registeredModels.set(`${provider}/${id}`, { provider, id, api });
@@ -911,36 +978,63 @@ describe("explainProviderOwnershipError", () => {
   });
 });
 
-describe("btw runtime behavior", () => {
-  beforeEach(() => {
-    copyToClipboardMock.mockReset().mockResolvedValue(undefined);
-    promptStreamMock.mockReset();
-    createAgentSessionMock.mockReset();
-    sessionManagerInMemoryMock.mockClear();
-    modelRuntimeCreateMock.mockReset();
-    modelRuntimeExport.create = modelRuntimeCreateMock;
-    modelRuntimeRecords.length = 0;
-    subSessionRecords.length = 0;
-    readBtwExtensionSourcesMock.mockReset().mockResolvedValue([]);
-    readBtwProviderExtensionSourcesMock.mockReset().mockResolvedValue([]);
-    readBtwWorkspaceModeMock.mockReset().mockResolvedValue("local");
-    loadBtwExtensionResourcesMock.mockReset();
-    createBtwSshWorkspaceMock.mockReset();
+describe("formatToolPreview", () => {
+  // The row folds the backslash JSON doubles; a real line break then reads like a literal `\n`.
+  it.each<[string, unknown, string]>([
+    ["literal backslash-n", { command: "printf 'boom\\n' >&2" }, '{"command":"printf \'boom\\n\' >&2"}'],
+    ["real line break", { command: "printf 'boom\n' >&2; exit 7" }, '{"command":"printf \'boom\\n\' >&2; exit 7"}'],
+    ["odd backslash run", { command: "printf 'a\\\\\\n'" }, '{"command":"printf \'a\\\\\\n\'"}'],
+    ["trailing backslash", { command: "C:\\" }, '{"command":"C:\\"}'],
+    // Right before a character JSON escapes, a literal backslash stays attached to it.
+    ["backslash then line break", { command: "a\\\nb" }, '{"command":"a\\\\nb"}'],
+    ["escaped quote", { command: "echo \\\"hi\\\"" }, '{"command":"echo \\\\"hi\\\\""}'],
+    ["extra fields", { command: "ls -la", timeout: 30 }, '{"command":"ls -la","timeout":30}'],
+    ["single path", { path: "package.json" }, "package.json"],
+    ["path short-circuit", { path: "C:\\src", offset: 1 }, "C:\\src"],
+    ["control character", { command: "echo \u001b[31mred" }, '{"command":"echo \\u001b[31mred"}'],
+  ])("collapses only the backslash JSON adds, keeps JSON's own escapes and the path short-circuit: %s", (_name, args, expected) => {
+    expect(formatToolPreview(args)).toBe(expected);
+  });
+});
 
-    createAgentSessionMock.mockImplementation(async (options: any) => createMockAgentSession(options));
-    modelRuntimeCreateMock.mockImplementation(async () => {
-      const runtime = {
-        registerProvider: vi.fn(),
-        registerNativeProvider: vi.fn(),
-        refresh: vi.fn(async () => ({ aborted: false, errors: new Map() })),
-        setRuntimeApiKey: vi.fn(async () => {}),
-      };
-      modelRuntimeRecords.push(runtime);
-      return runtime;
-    });
-    promptStreamMock.mockImplementation((_record: unknown, _text: string, context: StreamContext) => {
-      return streamAnswer(`default:${(context.messages.at(-1)?.content[0] as any)?.text ?? ""}`);
-    });
+// Shared by every describe that drives a harness; kept as a function so suites outside the
+// "btw runtime behavior" block can reset the same mocks instead of duplicating the list.
+function resetBtwRuntimeMocks() {
+  copyToClipboardMock.mockReset().mockResolvedValue(undefined);
+  promptStreamMock.mockReset();
+  createAgentSessionMock.mockReset();
+  sessionManagerInMemoryMock.mockClear();
+  modelRuntimeCreateMock.mockReset();
+  modelRuntimeExport.create = modelRuntimeCreateMock;
+  modelRuntimeRecords.length = 0;
+  subSessionRecords.length = 0;
+  readBtwExtensionSourcesMock.mockReset().mockResolvedValue([]);
+  readBtwProviderExtensionSourcesMock.mockReset().mockResolvedValue([]);
+  readBtwWorkspaceModeMock.mockReset().mockResolvedValue("local");
+  loadBtwExtensionResourcesMock.mockReset();
+  createBtwSshWorkspaceMock.mockReset();
+
+  createAgentSessionMock.mockImplementation(async (options: any) => createMockAgentSession(options));
+  modelRuntimeCreateMock.mockImplementation(async () => {
+    const runtime = {
+      registerProvider: vi.fn(),
+      registerNativeProvider: vi.fn(),
+      refresh: vi.fn(async () => ({ aborted: false, errors: new Map() })),
+      setRuntimeApiKey: vi.fn(async () => {}),
+    };
+    modelRuntimeRecords.push(runtime);
+    return runtime;
+  });
+  promptStreamMock.mockImplementation((_record: unknown, _text: string, context: StreamContext) => {
+    return streamAnswer(`default:${(context.messages.at(-1)?.content[0] as any)?.text ?? ""}`);
+  });
+}
+
+describe("btw runtime behavior", () => {
+  pinTerminalRows(BTW_TEST_TERMINAL_ROWS);
+
+  beforeEach(() => {
+    resetBtwRuntimeMocks();
   });
 
   it("creates a BTW sub-session with an in-memory session manager, coding tools, and BTW system prompt", async () => {
@@ -1190,7 +1284,7 @@ describe("btw runtime behavior", () => {
     expect(subSessionRecords[0].options.customTools).toBe(workspace.tools);
     expect(subSessionRecords[0].options.tools).toEqual(["read", "grep", "find", "ls"]);
     expect(readBtwExtensionSourcesMock).not.toHaveBeenCalled();
-    expect(harness.latestOverlayComponent()["modeText"].text).toContain(workspace.label);
+    expect(modeText(harness.latestOverlayComponent())).toContain(workspace.label);
     expect(subSessionRecords[0].options.resourceLoader.getAppendSystemPrompt().join(" ")).toContain(workspace.label);
     await harness.command("btw:clear");
     expect(workspace.dispose).toHaveBeenCalledTimes(1);
@@ -1204,7 +1298,7 @@ describe("btw runtime behavior", () => {
     workspace.assertCurrent.mockImplementation(() => { throw new Error("Parent SSH workspace changed. Run /btw:clear."); });
     await harness.command("btw", "must not submit");
     expect(subSessionRecords[0].session.prompt).toHaveBeenCalledTimes(1);
-    expect(harness.latestOverlayComponent()["statusText"].text).toContain("/btw:clear");
+    expect(statusText(harness.latestOverlayComponent())).toContain("/btw:clear");
   });
 
   it("does not create a local child after remote connection failure", async () => {
@@ -1620,7 +1714,7 @@ describe("btw runtime behavior", () => {
     expect(
       harness.notifications.some((entry) =>
         entry.message.includes(
-          "Configured BTW model fast-provider/fast-model (custom-api) has no credentials. Falling back to main model test-provider/test-model (openai-responses).",
+          "配置的 BTW 模型 fast-provider/fast-model (custom-api) 没有凭据，已回退到主会话模型 test-provider/test-model (openai-responses)。",
         ),
       ),
     ).toBe(true);
@@ -1768,7 +1862,7 @@ describe("btw runtime behavior", () => {
     expect(record.session.prompt).toHaveBeenCalledWith("read-only question", { source: "extension" });
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("只读问");
+    expect(modeText(overlay)).toContain("只读问");
     expect(getCustomEntries(harness.entries, "btw-thread-reset").at(-1)?.data).toMatchObject({ mode: "readonly" });
   });
 
@@ -1843,7 +1937,7 @@ describe("btw runtime behavior", () => {
     expect(records[3].session.dispose).not.toHaveBeenCalled();
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("BTW 侧聊");
+    expect(modeText(overlay)).toContain("BTW 侧聊");
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets.map((entry) => (entry.data as any)?.mode)).toEqual(["readonly", "contextual", "tangent"]);
   });
@@ -1862,7 +1956,7 @@ describe("btw runtime behavior", () => {
     await restoredHarness.command("btw:ask", "");
 
     const overlay = restoredHarness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("只读问");
+    expect(modeText(overlay)).toContain("只读问");
     expect(transcriptText(overlay)).toContain("你  read-only question");
     expect(createAgentSessionMock.mock.calls.at(-1)?.[0].tools).toEqual(["read", "grep", "find", "ls"]);
     expect(getCustomEntries(restoredHarness.entries, "btw-thread-reset")).toHaveLength(1);
@@ -1879,7 +1973,7 @@ describe("btw runtime behavior", () => {
     expect(harness.sentMessages[0]).toEqual({
       message: expect.objectContaining({
         customType: "btw-note",
-        content: "**Question**\n\nsaved read-only question\n\n**Answer**\n\nSaved answer",
+        content: "**问题**\n\nsaved read-only question\n\n**回答**\n\nSaved answer",
       }),
       options: undefined,
     });
@@ -1895,7 +1989,7 @@ describe("btw runtime behavior", () => {
 
     expect(harness.overlays).toHaveLength(1);
     const overlay = harness.latestOverlayComponent();
-    expect(overlay["modeText"].text).toContain("只读问");
+    expect(modeText(overlay)).toContain("只读问");
     expect(createAgentSessionMock.mock.calls.at(-1)?.[0].tools).toEqual(["read", "grep", "find", "ls"]);
     const resets = getCustomEntries(harness.entries, "btw-thread-reset");
     expect(resets).toHaveLength(1);
@@ -1919,7 +2013,7 @@ describe("btw runtime behavior", () => {
     expect(resets).toHaveLength(1);
     expect(resets.at(-1)?.data).toMatchObject({ mode: "readonly" });
     expect(subSessionRecords.at(-1)?.options.tools).toEqual(["read", "grep", "find", "ls"]);
-    expect(overlay["modeText"].text).toContain("只读问");
+    expect(modeText(overlay)).toContain("只读问");
     const transcript = transcriptText(overlay);
     expect(transcript).toContain("你  read-only follow-up");
     expect(transcript).not.toContain("你  first question");
@@ -1934,7 +2028,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
     expect([...subSessionRecords.at(-1)!.options.tools].sort()).toEqual(["bash", "edit", "read", "write"]);
     expect(subSessionRecords.at(-1)?.session.prompt).toHaveBeenLastCalledWith("contextual follow-up", { source: "extension" });
-    expect(overlay["modeText"].text).not.toContain("read-only");
+    expect(modeText(overlay)).not.toContain("只读问");
   });
 
   it("preserves BTW overlay recoverability after agent prompt failure", async () => {
@@ -1956,7 +2050,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw", "broken question");
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay.statusText.text).toContain("请求失败，线程已保留，可重试或继续追问。");
+    expect(statusText(overlay)).toContain("请求失败，线程已保留，可重试或继续追问。");
     expect(transcriptText(overlay)).toContain("❌ Sub-session prompt exploded");
     expect(harness.notifications.at(-1)).toEqual({
       message: "Sub-session prompt exploded",
@@ -1969,7 +2063,7 @@ describe("btw runtime behavior", () => {
 
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(transcriptText(overlay)).toContain("Recovered answer");
-    expect(overlay.statusText.text).toContain("可以继续追问了，隐藏 BTW 线程已更新。");
+    expect(statusText(overlay)).toContain("可以继续追问了，隐藏 BTW 线程已更新。");
   });
 
   it("subscribes to the BTW sub-session as soon as the overlay opens", async () => {
@@ -2044,7 +2138,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     const overlay = harness.latestOverlayComponent();
-    expect(overlay.statusText.text).toContain("正在运行工具：read");
+    expect(statusText(overlay)).toContain("正在运行工具：read");
     expect(transcriptText(overlay)).toContain("↳ 运行中…");
 
     const firstRecord = subSessionRecords[0];
@@ -2060,7 +2154,7 @@ describe("btw runtime behavior", () => {
     expect(firstRecord.session.dispose).not.toHaveBeenCalled();
     expect(firstRecord.getListenerCount()).toBe(1);
     expect(harness.overlayHandles.at(-1)?.hideCalls).toBe(0);
-    expect(overlay.statusText.text).toContain("再按一次 Esc 关闭");
+    expect(statusText(overlay)).toContain("再按一次 Esc 关闭");
 
     // The aborted request settles without persisting a completed exchange, while
     // its partial user/tool transcript remains readable.
@@ -2114,7 +2208,7 @@ describe("btw runtime behavior", () => {
       text: "Partial answer",
       streaming: false,
     });
-    expect(overlay.summaryText.text).toContain("0 轮对话");
+    expect(summaryText(overlay)).toContain("0 轮对话");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
   });
 
@@ -2220,7 +2314,7 @@ describe("btw runtime behavior", () => {
     overlay.input.onEscape?.();
     await flushAsyncWork();
     expect(record.getIsStreaming()).toBe(true);
-    expect(overlay.statusText.text).toContain("正在中止");
+    expect(statusText(overlay)).toContain("正在中止");
 
     overlay.input.onEscape?.();
     await flushAsyncWork();
@@ -2253,7 +2347,8 @@ describe("btw runtime behavior", () => {
       await flushAsyncWork();
 
       expect(harness.sentUserMessages).toHaveLength(0);
-      expect(harness.notifications.some((entry) => entry.message.includes("No BTW thread"))).toBe(false);
+      const emptyThreadWarning = handoffCommand === "btw:inject" ? "没有可注入的 BTW 线程。" : "没有可总结的 BTW 线程。";
+      expect(harness.notifications.some((entry) => entry.message === emptyThreadWarning)).toBe(false);
 
       blocking.release();
       await pendingTurn;
@@ -2352,7 +2447,7 @@ describe("btw runtime behavior", () => {
 
     const record = subSessionRecords[0];
     expect(record.getIsStreaming()).toBe(true);
-    expect(overlay.statusText.text).toContain("正在运行工具：read");
+    expect(statusText(overlay)).toContain("正在运行工具：read");
     expect(harness.baseCtx.isIdle()).toBe(true);
 
     const mainTurn = harness.startMainSessionInput("continue the main task");
@@ -2368,7 +2463,7 @@ describe("btw runtime behavior", () => {
     await flushAsyncWork();
 
     expect(record.getIsStreaming()).toBe(false);
-    expect(overlay.statusText.text).toContain("可以继续追问了");
+    expect(statusText(overlay)).toContain("可以继续追问了");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(transcriptText(overlay)).toContain("Long-running answer");
 
@@ -2447,7 +2542,7 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("你  first question");
     expect(transcript).toContain("回答");
     expect(transcript).toContain("First answer");
-    expect(reopened.statusText.text).toContain("可以继续追问了");
+    expect(statusText(reopened)).toContain("可以继续追问了");
   });
 
   it("supports an in-place follow-up and preserves both turns in one thread", async () => {
@@ -2471,7 +2566,7 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("First answer");
     expect(transcript).toContain("你  follow-up question");
     expect(transcript).toContain("Second answer");
-    expect(overlay.statusText.text).toContain("可以继续追问了");
+    expect(statusText(overlay)).toContain("可以继续追问了");
   });
 
   it("maps turn, tool, thinking, and assistant events into transcript entries", async () => {
@@ -2568,14 +2663,15 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("<italic><fg:warning>Inspecting package.json</fg:warning></italic>");
     expect(transcript).toContain("<bold>read</bold>");
     expect(transcript).toContain("package.json");
-    expect(transcript).toContain("↳ 结果");
-    expect(transcript).toContain("（已截断）");
+    // A successful result carries no header row: its output sits under the call.
+    expect(transcript).not.toContain("↳ 结果");
+    expect(transcript).not.toContain("↳ 已截断");
     expect(transcript).toContain("line 1");
     expect(transcript).toContain("    <fg:dim>line 1</fg:dim>");
     expect(transcript).toContain("────────────────");
     expect(transcript).toContain("second question");
     expect(transcript).toContain("Second answer");
-    expect(transcript.indexOf("↳ 结果")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
+    expect(transcript.indexOf("<fg:dim>line 1</fg:dim>")).toBeGreaterThan(transcript.indexOf("<bold>read</bold>"));
     expect(transcript.indexOf("second question")).toBeGreaterThan(transcript.indexOf("────────────────"));
   });
 
@@ -2617,8 +2713,13 @@ describe("btw runtime behavior", () => {
     expect(bashHeader).toBeGreaterThanOrEqual(0);
     expect(readHeader).toBeGreaterThan(bashHeader);
     expect(lines[bashHeader + 1]).toContain("↳ 运行中");
-    expect(lines[readHeader + 1]).toContain("↳ 结果");
-    expect(lines[readHeader + 2]).toContain("name: pi-btw");
+    // Badge row, then the output: a successful result has no header row.
+    expect(lines[readHeader + 1]).toContain("name: pi-btw");
+    // Pairing, not arrival order: read's output paints under read, while bash's
+    // block holds nothing but its own pending marker.
+    const pendingBlock = lines.slice(bashHeader + 1, readHeader);
+    expect(pendingBlock.some((line) => line.includes("↳ 运行中"))).toBe(true);
+    expect(pendingBlock.some((line) => line.includes("pi-btw"))).toBe(false);
 
     release();
     await pendingCommand;
@@ -2627,17 +2728,419 @@ describe("btw runtime behavior", () => {
     lines = transcriptText(overlay).split("\n");
     const finalBashHeader = lines.findIndex((line) => line.includes("bash") && line.includes("sleep 2 && echo SLOW"));
     const finalReadHeader = lines.findIndex((line) => line.includes("read") && line.includes("SKILL.md"));
-    expect(lines.slice(finalBashHeader + 1, finalBashHeader + 3)).toEqual([
-      expect.stringContaining("↳ 结果"),
-      expect.stringContaining("SLOW"),
-    ]);
-    expect(lines.slice(finalReadHeader + 1, finalReadHeader + 3)).toEqual([
-      expect.stringContaining("↳ 结果"),
-      expect.stringContaining("name: pi-btw"),
-    ]);
-    expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 2);
-    expect(lines.filter((line) => line.includes("↳ 结果"))).toHaveLength(2);
+    // Each result paints once, directly under the call that produced it: badge row,
+    // then the output.
+    expect(lines[finalBashHeader + 1]).toContain("SLOW");
+    expect(lines[finalBashHeader + 1]).not.toContain("pi-btw");
+    expect(lines[finalReadHeader + 1]).toContain("name: pi-btw");
+    expect(finalReadHeader).toBeGreaterThan(finalBashHeader + 1);
+    expect(lines.slice(0, finalReadHeader).filter((line) => line.includes("name: pi-btw"))).toHaveLength(0);
+    // The badge row names the command; the result row is the one carrying "SLOW" alone.
+    expect(lines.filter((line) => line.includes("SLOW") && !line.includes("echo"))).toHaveLength(1);
     expect(lines.some((line) => line.includes("↳ 运行中"))).toBe(false);
+  });
+
+  it("caps a huge tool result the way the main session does and labels it", async () => {
+    // pi's built-in tools cap tool output at 2000 lines / 50KB; extension and MCP results
+    // arrive uncapped, and the overlay applies the same helper as the fallback.
+    // Worded as the main session words it, so it cannot read as the fold marker.
+    const harness = createHarness([]);
+    const huge = Array.from({ length: 3000 }, (_, i) => `LINE-${i + 1}`).join("\n");
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-big", toolName: "bash", args: { command: "seq 3000" } };
+      yield {
+        type: "tool_execution_end" as const,
+        toolCallId: "call-big",
+        toolName: "bash",
+        result: { content: [{ type: "text", text: huge }] },
+      };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const transcript = transcriptText(overlay);
+    // The header says the cap fired; the note itself is the last line of the body, so
+    // the folded preview does not reach it.
+    expect(transcript).toContain("↳ 已截断");
+    expect(transcript).toContain("LINE-1");
+
+    // The cutoff is real, not just unrendered: the stored entry holds 2000 lines.
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    expect(stored?.content).toContain("LINE-2000");
+    expect(stored?.content).not.toContain("LINE-2001");
+    expect(stored?.content).toContain("[显示第 1-2000 行，共 3000 行]");
+
+    // Expanded, the note is what the reader sees at the end of the kept output.
+    (overlay as any).collapse.tool.toggleDefault();
+    (overlay as any).refresh();
+    const expanded = transcriptText(overlay);
+    expect(expanded).toContain("[显示第 1-2000 行，共 3000 行]");
+    expect(expanded).not.toContain("LINE-2001");
+  });
+
+  it("applies the main session's byte cap too, not just the line cap", async () => {
+    // A few very long lines hit 50KB long before 2000 lines; whichever comes first
+    // wins, exactly as in core/tools/truncate.ts.
+    const harness = createHarness([]);
+    const wide = Array.from({ length: 100 }, (_, i) => `${"x".repeat(1000)}-${i}`).join("\n");
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-wide", toolName: "bash", args: { command: "seq" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-wide", toolName: "bash", result: { content: [{ type: "text", text: wide }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    // The note names bytes, not lines, because bytes were what ran out first.
+    expect(stored?.content).toMatch(/\[已显示 \d+\.\dKB，共 \d+\.\dKB\]/u);
+    expect(Buffer.byteLength(stored?.content ?? "", "utf-8")).toBeLessThan(60 * 1024);
+  });
+
+  it("labels a failed result the cap fired on with both words", async () => {
+    // A failure over the line cap carries both words.
+    const harness = createHarness([]);
+    const huge = Array.from({ length: 3000 }, (_, i) => `LINE-${i + 1}`).join("\n");
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-failed", toolName: "bash", args: { command: "seq 3000" } };
+      yield {
+        type: "tool_execution_end" as const,
+        toolCallId: "call-failed",
+        toolName: "bash",
+        isError: true,
+        result: { content: [{ type: "text", text: huge }] },
+      };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.isError).toBe(true);
+    expect(stored?.truncated).toBe(true);
+    expect(transcriptText(overlay)).toContain("↳ 错误 · 已截断");
+  });
+
+  it("leaves a result the main session already capped alone, note included", async () => {
+    // The main session hands over 2000 kept lines plus a blank line and its own note.
+    // Re-capping that 2002-row text would drop the note - and the full-output path in
+    // it - and flag a truncation that already happened upstream.
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2000 }, (_, i) => `LINE-${i + 8001}`).join("\n");
+    const asDelivered = `${kept}\n\n[Showing lines 8001-10000 of 10000. Full output: /tmp/btw-full.log]`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-capped", toolName: "bash", args: { command: "seq 10000" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-capped", toolName: "bash", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(false);
+    expect(stored?.content).toContain("Full output: /tmp/btw-full.log");
+    // Its own note is not stamped on top of the main session's.
+    expect(stored?.content).not.toContain("[显示第 1-");
+  });
+
+  it("spares the main session's note even when bash appends an exit status after it", async () => {
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2000 }, (_, i) => `LINE-${i + 8001}`).join("\n");
+    const asDelivered = `${kept}\n\n[Showing lines 8001-10000 of 10000. Full output: /tmp/btw-full.log]\n\nCommand exited with code 1`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-failed", toolName: "bash", args: { command: "npm test" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-failed", toolName: "bash", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(false);
+    expect(stored?.content).toContain("Full output: /tmp/btw-full.log");
+    expect(stored?.content).toContain("Command exited with code 1");
+  });
+
+  it("keeps a body line that only mentions the note wording inside the capped text", async () => {
+    // The note has to start a line, or this line is peeled off and re-stuck below the
+    // overlay's own note instead of being cut where it stood.
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2000 }, (_, i) => `LINE-${i + 1}`);
+    const asDelivered = `${kept.join("\n")}
+dist/core/tools/bash.js:246: text += "[Showing lines 8001-10000 of 10000. Full output: /tmp/btw-full.log]"; // MENTIONED`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-mention", toolName: "bash", args: { command: "rg Showing dist" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-mention", toolName: "bash", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    expect(stored?.content).toContain("LINE-2000");
+    expect(stored?.content).not.toContain("MENTIONED");
+    expect(stored?.content.split("\n").at(-1)).toBe("[显示第 1-2000 行，共 2001 行]");
+  });
+
+  it("joins its own note to the main session's with a single newline", async () => {
+    const harness = createHarness([]);
+    const kept = Array.from({ length: 2001 }, (_, i) => `LINE-${i + 1}`).join("\n");
+    const asDelivered = `${kept}\n\n[Showing lines 1-2001 of 9999. Full output: /tmp/btw-full.log]`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-doubled", toolName: "mcp_tool", args: { q: "all" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-doubled", toolName: "mcp_tool", result: { content: [{ type: "text", text: asDelivered }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    expect(stored?.content).toContain("[显示第 1-2000 行，共 2001 行]\n[Showing lines 1-2001 of 9999. Full output: /tmp/btw-full.log]");
+    expect(stored?.content).not.toContain("]\n\n\n[");
+  });
+
+  it("keeps a character-boundary prefix when a single line alone exceeds the byte cap", async () => {
+    const harness = createHarness([]);
+    // "é" is 2 bytes in UTF-8.
+    const huge = `${"é".repeat(30 * 1024)} TAIL`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-line", toolName: "bash", args: { command: "cat huge.min.js" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-line", toolName: "bash", result: { content: [{ type: "text", text: huge }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    const [keptLine, note] = stored?.content.split("\n") ?? [];
+    expect(keptLine?.startsWith("éé")).toBe(true);
+    expect(keptLine?.isWellFormed()).toBe(true);
+    expect(keptLine).not.toContain("TAIL");
+    expect(note).toMatch(/^\[已显示 [1-9]\d*\.\dKB，共 \d+\.\dKB\]$/u);
+    expect(Buffer.byteLength(keptLine ?? "", "utf-8")).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
+  });
+
+  it("drops a partial escape sequence at the byte cap instead of storing it as text", async () => {
+    // The cap lands two bytes into `\x1b[0m`, inside the escape sequence.
+    const harness = createHarness([]);
+    const huge = `${"x".repeat(DEFAULT_MAX_BYTES - 2)}\x1b[0m TAIL`;
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "call-escape", toolName: "bash", args: { command: "cat coloured.min.js" } };
+      yield { type: "tool_execution_end" as const, toolCallId: "call-escape", toolName: "bash", result: { content: [{ type: "text", text: huge }] } };
+      yield { type: "text_delta" as const, delta: "Done." };
+      yield { type: "done" as const, message: makeAssistantMessage("Done.") };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "run it");
+
+    const overlay = harness.latestOverlayComponent();
+    const stored = (overlay as any).readTranscriptEntries().find((entry: any) => entry.type === "tool-result");
+    expect(stored?.truncated).toBe(true);
+    const [keptLine] = stored?.content.split("\n") ?? [];
+    expect(keptLine).toBe("x".repeat(DEFAULT_MAX_BYTES - 2));
+  });
+
+  it("keeps the running marker while a tool streams its partial output", async () => {
+    const harness = createHarness();
+    let release!: () => void;
+    let releaseUpdate!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const updateGate = new Promise<void>((resolve) => { releaseUpdate = resolve; });
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "tool_execution_start" as const, toolCallId: "c", toolName: "bash", args: { command: "slow" } };
+      await updateGate;
+      yield { type: "tool_execution_update" as const, toolCallId: "c", toolName: "bash", partialResult: { content: [{ type: "text", text: "PART-ONE\nPART-TWO" }] } };
+      await blocked;
+      yield { type: "tool_execution_end" as const, toolCallId: "c", toolName: "bash", result: { content: [{ type: "text", text: "PART-ONE\nPART-TWO\nPART-THREE" }] } };
+      yield { type: "done" as const, message: makeAssistantMessage("ok") };
+    });
+
+    await harness.runSessionStart();
+    const pending = harness.command("btw", "go");
+    await flushAsyncWork();
+
+    const overlay = harness.latestOverlayComponent();
+    expect(transcriptText(overlay)).toContain("↳ 运行中…");
+
+    const requestRender = (overlay as any).tui.requestRender as { mock: { calls: unknown[] } };
+    const rendersBeforeUpdate = requestRender.mock.calls.length;
+    releaseUpdate();
+    for (let i = 0; i < 5; i++) {
+      await flushAsyncWork();
+    }
+
+    // Nothing else fires between an update and the tool's end.
+    expect(requestRender.mock.calls.length).toBeGreaterThan(rendersBeforeUpdate);
+    const streaming = transcriptText(overlay);
+    expect(streaming).toContain("↳ 运行中…");
+    expect(streaming).toContain("PART-ONE");
+    expect(streaming).toContain("PART-TWO");
+    expect(streaming).not.toContain("PART-THREE");
+
+    release();
+    await pending;
+    await settleBtwTurn();
+
+    const finished = transcriptText(harness.latestOverlayComponent());
+    expect(finished).not.toContain("↳ 运行中…");
+    expect(finished).toContain("PART-THREE");
+  });
+
+  it("keeps thinking visible on a Pi that has no getSettings", async () => {
+    // pi added getSettings in 0.99.0; the peer floor is 0.85.1, where reading it is
+    // neither typed nor callable. The overlay still has to open, and the thinking
+    // visibility path has to resolve to "not hidden" - which is what this overlay
+    // did before it could follow the main thread's setting at all.
+    const harness = createHarness([]);
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "thinking_delta" as const, delta: "Inspecting package.json" };
+      yield { type: "text_delta" as const, delta: "The package is pi-btw." };
+      yield {
+        type: "done" as const,
+        message: {
+          ...makeAssistantMessage("The package is pi-btw."),
+          content: buildAssistantContent("Inspecting package.json", "The package is pi-btw."),
+        },
+      };
+    });
+
+    await harness.runSessionStart();
+    delete (harness.api as any).getSettings;
+
+    await harness.command("btw", "what is this package?");
+
+    const overlay = harness.latestOverlayComponent();
+    // transcriptText() refreshes, so the assertion covers the real read: a rebuild
+    // asks effectiveThinkingHidden, which asks the missing setting.
+    const transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+  });
+
+  it("collapses thinking entries in the overlay when the main thread hides thinking blocks", async () => {
+    const harness = createHarness([], {
+      keybindingMatches: (_data: string, id: string) => id === "app.thinking.toggle",
+      theme: {
+        fg: (name: string, text: string) => `<fg:${name}>${text}</fg:${name}>`,
+        bg: (name: string, text: string) => `<bg:${name}>${text}</bg:${name}>`,
+        italic: (text: string) => `<italic>${text}</italic>`,
+        bold: (text: string) => `<bold>${text}</bold>`,
+      },
+    });
+
+    promptStreamMock.mockImplementationOnce(async function* () {
+      yield { type: "thinking_delta" as const, delta: "Inspecting package.json" };
+      yield { type: "text_delta" as const, delta: "The package is pi-btw." };
+      yield {
+        type: "done" as const,
+        message: {
+          ...makeAssistantMessage("The package is pi-btw."),
+          content: buildAssistantContent("Inspecting package.json", "The package is pi-btw."),
+        },
+      };
+    });
+
+    await harness.runSessionStart();
+    await harness.command("btw", "what is this package?");
+
+    const overlay = harness.latestOverlayComponent();
+
+    let transcript = transcriptText(overlay);
+    expect(transcript).toContain("<italic><fg:warning>Inspecting package.json</fg:warning></italic>");
+
+    harness.setHideThinkingBlock(true);
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
+
+    const clickAt = (y: number) => ({
+      type: "click" as const,
+      button: "left" as const,
+      x: 5,
+      y,
+      // Offset from the frame-local coords, as an inset overlay's are.
+      screenX: 15,
+      screenY: y + 2,
+      width: 80,
+      height: 24,
+      shift: false,
+      alt: false,
+      ctrl: false,
+    });
+
+    const clickThinkingRow = () => {
+      // Locate the badge row in the rendered frame instead of hardcoding the
+      // chrome offset, so a layout change cannot hide a wrong click mapping.
+      const frame = overlay.render(80);
+      const row = frame.findIndex((line: string) => line.includes("思考"));
+      expect(row).toBeGreaterThan(-1);
+      return overlay.handleMouse(clickAt(row));
+    };
+
+    expect(clickThinkingRow()?.handled).toBe(true);
+
+    transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+
+    expect(clickThinkingRow()?.handled).toBe(true);
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
+
+    // Overlay ctrl+t: resets per-entry clicks. The main toggle is still hidden
+    // here, so the first press expands overlay-wide; the next collapses again.
+    overlay.handleInput("\x14");
+    transcript = transcriptText(overlay);
+    expect(transcript).toContain("Inspecting package.json");
+    expect(transcript).not.toContain("<fg:dim>...</fg:dim>");
+
+    overlay.handleInput("\x14");
+    transcript = transcriptText(overlay);
+    expect(transcript).not.toContain("Inspecting package.json");
+    expect(transcript).toContain("<fg:dim>...</fg:dim>");
   });
 
   it("transcript inspection exposes streaming and failure state", async () => {
@@ -2676,7 +3179,7 @@ describe("btw runtime behavior", () => {
       text: "❌ Sub-session prompt exploded",
       streaming: false,
     });
-    expect(overlay.statusText.text).toContain("请求失败，线程已保留，可重试或继续追问。");
+    expect(statusText(overlay)).toContain("请求失败，线程已保留，可重试或继续追问。");
   });
 
   it("updates assistant transcript text incrementally while the BTW response streams", async () => {
@@ -2693,7 +3196,7 @@ describe("btw runtime behavior", () => {
       text: "Partial",
       streaming: true,
     });
-    expect(overlay.statusText.text).toContain("生成中");
+    expect(statusText(overlay)).toContain("生成中");
 
     blocking.release();
     await pendingCommand;
@@ -2702,7 +3205,7 @@ describe("btw runtime behavior", () => {
       text: "Partial answer",
       streaming: false,
     });
-    expect(overlay.statusText.text).toContain("可以继续追问了");
+    expect(statusText(overlay)).toContain("可以继续追问了");
   });
 
   it("clears the modal composer after a follow-up is submitted", async () => {
@@ -2798,8 +3301,8 @@ describe("btw runtime behavior", () => {
     const markdown = box.children[1];
     const rendered = markdown.render(56).join("\n");
 
-    expect(rendered).toContain("<bold>Question</bold>");
-    expect(rendered).toContain("<bold>Answer</bold>");
+    expect(rendered).toContain("<bold>问题</bold>");
+    expect(rendered).toContain("<bold>回答</bold>");
     expect(rendered).toContain("Saved note");
     expect(rendered).toContain("┌");
     expect(rendered).toContain("┘");
@@ -2816,7 +3319,7 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(0);
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.statusText.text).toContain("没有可用凭据：test-provider/test-model.");
+    expect(statusText(overlay)).toContain("没有可用凭据：test-provider/test-model.");
     expect(harness.notifications.at(-1)).toEqual({
       message: "没有可用凭据：test-provider/test-model.",
       type: "error",
@@ -2836,7 +3339,7 @@ describe("btw runtime behavior", () => {
       message: expect.objectContaining({
         customType: "btw-note",
         display: true,
-        content: "**Question**\n\nrpc question\n\n**Answer**\n\nRPC answer",
+        content: "**问题**\n\nrpc question\n\n**回答**\n\nRPC answer",
       }),
       options: undefined,
     });
@@ -2856,7 +3359,7 @@ describe("btw runtime behavior", () => {
       message: expect.objectContaining({
         customType: "btw-note",
         display: true,
-        content: "**Question**\n\nbusy question\n\n**Answer**\n\nBusy RPC answer",
+        content: "**问题**\n\nbusy question\n\n**回答**\n\nBusy RPC answer",
       }),
       options: { deliverAs: "followUp" },
     });
@@ -2911,7 +3414,7 @@ describe("btw runtime behavior", () => {
     expect(harness.widgets.some((entry) => entry.key === "btw" && typeof entry.content === "function")).toBe(false);
   });
 
-  it("defaults to the framed window width and advertises the Alt+w width toggle", async () => {
+  it("defaults to the framed window width and advertises the Alt+F and Alt+H hints", async () => {
     const harness = createHarness();
     promptStreamMock.mockImplementation(() => streamAnswer("Overlay answer"));
 
@@ -2925,10 +3428,11 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Alt+f 宽度");
+    expect(hintsText(overlay)).toContain("Alt+F 宽度");
+    expect(hintsText(overlay)).toContain("Alt+H 高度");
   });
 
-  it("toggles the overlay between window and full-width layouts on Alt+f, preserving the draft", async () => {
+  it("toggles the overlay between window and full-width layouts on Alt+F, preserving the draft", async () => {
     const harness = createHarness();
     promptStreamMock.mockImplementation(() => streamAnswer("Overlay answer"));
 
@@ -2938,7 +3442,7 @@ describe("btw runtime behavior", () => {
     const overlay = harness.latestOverlayComponent();
     overlay.setDraft("kept draft");
 
-    // Alt+w (legacy ESC-prefixed) switches to full-width and re-opens the overlay.
+    // Alt+F (legacy ESC-prefixed) switches to full-width and re-opens the overlay.
     overlay.handleInput("\x1bf");
     await flushAsyncWork();
 
@@ -2948,9 +3452,9 @@ describe("btw runtime behavior", () => {
     });
     const fullOverlay = harness.latestOverlayComponent();
     expect(fullOverlay.getDraft()).toBe("kept draft");
-    expect(fullOverlay.statusText.text).toContain("满宽模式");
+    expect(statusText(fullOverlay)).toContain("满宽模式");
 
-    // Alt+w again restores the framed window layout.
+    // Alt+F again restores the framed window layout.
     await harness.shortcut("alt+f");
     await flushAsyncWork();
 
@@ -2960,7 +3464,7 @@ describe("btw runtime behavior", () => {
     });
     const windowOverlay = harness.latestOverlayComponent();
     expect(windowOverlay.getDraft()).toBe("kept draft");
-    expect(windowOverlay.statusText.text).toContain("窗口模式");
+    expect(statusText(windowOverlay)).toContain("窗口模式");
   });
 
   it("keeps the box frame in window mode but drops all border glyphs in full-width mode", async () => {
@@ -2989,6 +3493,188 @@ describe("btw runtime behavior", () => {
     expect(fullRender.at(-1)).not.toContain("└");
     expect(fullRender.at(-1)).not.toContain("┘");
     expect(fullRender.every((line: string) => !line.includes("│"))).toBe(true);
+  });
+
+  it("toggles the dialog height on Alt+h without re-opening the overlay", async () => {
+    const harness = createHarness();
+    promptStreamMock.mockImplementation(() => streamAnswer("Overlay answer"));
+
+    await harness.runSessionStart();
+    await harness.command("btw", "overlay question");
+
+    const overlay = harness.latestOverlayComponent();
+    overlay.refresh();
+    // 110 columns is wide enough for the full hint row, so frameLine does not truncate it.
+    expect(hintsText(overlay)).toContain("Alt+F 宽度");
+    expect(hintsText(overlay)).toContain("Alt+H 高度");
+    expect(overlay.render(110).join("\n")).toContain("Alt+F 宽度 · Alt+H 高度");
+    expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ maxHeight: "100%" });
+    expect(overlay.render(80)).toHaveLength(31);
+
+    overlay.setDraft("kept draft");
+
+    // Alt+h (legacy ESC-prefixed) re-lays out in place.
+    overlay.handleInput("\x1bh");
+    await flushAsyncWork();
+
+    expect(harness.overlays).toHaveLength(1);
+    expect(overlay.getDraft()).toBe("kept draft");
+    expect(statusText(overlay)).toContain("满高模式");
+    expect(overlay.render(80)).toHaveLength(39);
+
+    await harness.shortcut("alt+h");
+    await flushAsyncWork();
+    expect(overlay.render(80)).toHaveLength(31);
+    expect(statusText(overlay)).toContain("窗口高度");
+  });
+
+  it("keeps the bottom rule when the terminal shrinks while the dialog is open", async () => {
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+    const overlay = harness.latestOverlayComponent();
+
+    // Pi re-resolves maxHeight per render; the dialog must fit rows - top margin (19 - 1 = 18).
+    setTerminalRows(19);
+    const windowLines = overlay.render(80) as string[];
+    // The 18-row floor outranks 78% of 19 rows, clamped to the 17 rows the terminal leaves.
+    expect(windowLines).toHaveLength(17);
+    expect(windowLines.at(-1)).toMatch(/└/);
+
+    // Full height has no slack: only a ceiling of the live terminal keeps it from being sliced.
+    overlay.handleInput("\x1bh");
+    const fullLines = overlay.render(80) as string[];
+    expect(fullLines).toHaveLength(18);
+    expect(fullLines.at(-1)).toMatch(/└/);
+  });
+
+  it("keeps the completion menu inside the dialog across an Alt+H height change", async () => {
+    setTerminalRows(24);
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+
+    const overlay = harness.latestOverlayComponent();
+    overlay.setDraft("/btw");
+    // Five visible rows for eleven matches: the menu has to follow the highlight, not the list
+    // start, or the selected command ends up outside it.
+    for (let i = 0; i < 4; i++) overlay.handleInput("\x1b[B");
+    const lines = overlay.render(80) as string[];
+
+    expect(lines).toHaveLength(18);
+    const menuRows = lines.filter((line: string) => /^│[→ ] \//.test(line));
+    expect(menuRows).toHaveLength(5);
+    expect(menuRows.join("\n")).toContain("→ /btw:clear");
+
+    overlay.handleInput("\x1bh");
+    const fullLines = overlay.render(80) as string[];
+
+    expect(fullLines).toHaveLength(23);
+    const fullMenuRows = fullLines.filter((line: string) => /^│[→ ] \//.test(line));
+    expect(fullMenuRows).toHaveLength(5);
+    expect(fullMenuRows.join("\n")).toContain("→ /btw:clear");
+    expect(fullLines.at(-1)).toMatch(/└/);
+    expect(overlay.getDraft()).toBe("/btw");
+  });
+
+  it("resizes an unfocused overlay without taking focus back", async () => {
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+
+    const overlay = harness.latestOverlayComponent();
+    const handle = harness.overlayHandles.at(-1);
+    overlay.handleInput("\u001b\u0006");
+    expect(handle?.isFocused()).toBe(false);
+
+    await harness.shortcut("alt+h");
+    await flushAsyncWork();
+
+    expect(handle?.isFocused()).toBe(false);
+    expect(overlay.focused).toBe(false);
+    expect(overlay.render(80)).toHaveLength(39);
+  });
+
+  it("keeps the full height across an Alt+F width toggle", async () => {
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+
+    const overlay = harness.latestOverlayComponent();
+    overlay.handleInput("\x1bh");
+    expect(overlay.render(80)).toHaveLength(39);
+
+    // Alt+F re-opens the overlay, so the height preset has to survive the rebuild.
+    overlay.handleInput("\x1bf");
+    await flushAsyncWork();
+
+    expect(harness.overlays).toHaveLength(2);
+    const reopened = harness.latestOverlayComponent();
+    expect(reopened.render(80)).toHaveLength(39);
+  });
+
+  it("combines full width with full height", async () => {
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+
+    harness.latestOverlayComponent().handleInput("\x1bf");
+    await flushAsyncWork();
+
+    const overlay = harness.latestOverlayComponent();
+    overlay.handleInput("\x1bh");
+    const lines = overlay.render(80) as string[];
+
+    expect(lines).toHaveLength(39);
+    expect(lines.every((line: string) => !line.includes("│"))).toBe(true);
+    expect(lines[0]).not.toContain("┌");
+    expect(lines.at(-1)).not.toContain("└");
+  });
+
+  it("ignores Alt+h while no overlay is open", async () => {
+    const harness = createHarness();
+    await harness.runSessionStart();
+
+    await harness.shortcut("alt+h");
+    await flushAsyncWork();
+
+    expect(harness.overlays).toHaveLength(0);
+
+    // The ignored Alt+h must not leak into the height mode of the next dialog: a 40-row
+    // terminal opens at the 31-row window height, not the 39-row full height.
+    await harness.command("btw", "");
+    expect(harness.latestOverlayComponent().render(80)).toHaveLength(31);
+  });
+
+  it("keeps the completion menu inside the dialog on a short terminal", async () => {
+    setTerminalRows(24);
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+
+    // An 18-row dialog leaves 18 - chrome(9) - one transcript row = 8 menu rows, capped at 5.
+    const overlay = harness.latestOverlayComponent();
+    overlay.setDraft("/");
+    const lines = overlay.render(80) as string[];
+    expect(lines.filter((line: string) => /^│[→ ] \//.test(line))).toHaveLength(5);
+    expect(lines).toHaveLength(18);
+    expect(lines.at(-1)).toMatch(/└/);
+  });
+
+  it("hides the completion menu when the terminal is too short, but still completes", async () => {
+    // A 12-row terminal gives the window dialog 10 rows: frame(9) + one transcript row, no menu.
+    setTerminalRows(12);
+    const harness = createHarness();
+    await harness.runSessionStart();
+    await harness.command("btw", "");
+
+    const overlay = harness.latestOverlayComponent();
+    overlay.setDraft("/btw:th");
+    expect(overlay.render(80).filter((line: string) => /^│[→ ] \//.test(line))).toHaveLength(0);
+
+    // No row to paint the menu in, but the keys still complete instead of submitting the draft.
+    overlay.handleInput("\t");
+    expect(overlay.getDraft()).toBe("/btw:thinking ");
   });
 
   it("does not change Pi-owned terminal mouse reporting in fullscreen mode", async () => {
@@ -3022,7 +3708,7 @@ describe("btw runtime behavior", () => {
     ]);
   });
 
-  it("toggles BTW overlay focus with the registered focus shortcuts without closing it", async () => {
+  it("toggles BTW overlay focus shortcuts without closing it", async () => {
     const harness = createHarness();
 
     await harness.runSessionStart();
@@ -3033,30 +3719,38 @@ describe("btw runtime behavior", () => {
     expect(handle?.isFocused()).toBe(true);
     expect(overlay.focused).toBe(true);
 
-    overlay.handleInput("\u001b\u0006");
-
-    expect(handle?.isFocused()).toBe(false);
-    expect(handle?.isHidden()).toBe(false);
-    expect(overlay.focused).toBe(false);
+    const requestRender = (overlay as any).tui.requestRender;
+    // Legacy ESC + Ctrl-F and Kitty CSI-u both reach the overlay's matcher.
+    for (const raw of ["\u001b\u0006", "\x1b[102;7u"]) {
+      expect(handle?.isFocused()).toBe(true);
+      expect(overlay.render(100)[1]).toContain("● BTW");
+      requestRender.mockClear();
+      overlay.handleInput(raw);
+      expect(requestRender).toHaveBeenCalled();
+      expect(handle?.isFocused()).toBe(false);
+      expect(handle?.isHidden()).toBe(false);
+      expect(overlay.focused).toBe(false);
+      expect(overlay.render(100)[1]).toContain("○ 主会话");
+      await harness.shortcut("ctrl+alt+f");
+      expect(handle?.isFocused()).toBe(true);
+      expect(overlay.render(100)[1]).toContain("● BTW");
+    }
 
     await harness.shortcut("ctrl+alt+f");
-
+    expect(handle?.isFocused()).toBe(false);
+    expect(overlay.render(100)[1]).toContain("○ 主会话");
+    await harness.shortcut("ctrl+alt+f");
     expect(handle?.isFocused()).toBe(true);
     expect(handle?.isHidden()).toBe(false);
     expect(overlay.focused).toBe(true);
-
-    // 默认键位只剩 Ctrl+Alt+F，来回切换焦点且不关闭弹窗
-    overlay.handleInput("\u001b\u0006");
-    expect(handle?.isFocused()).toBe(false);
-    expect(handle?.isHidden()).toBe(false);
-    expect(overlay.focused).toBe(false);
-
-    await harness.shortcut("ctrl+alt+f");
-    expect(handle?.isFocused()).toBe(true);
-    expect(overlay.focused).toBe(true);
+    expect(overlay.render(100)[1]).toContain("● BTW");
+    expect(harness.overlays).toHaveLength(1);
 
     overlay.refresh();
-    expect(overlay.hintsText.text).toContain("Ctrl+Alt+F");
+    expect(hintsText(overlay)).toContain("Ctrl+Alt+F 切换焦点");
+    expect(hintsText(overlay)).not.toContain("Alt+/");
+    expect(hintsText(overlay)).not.toContain("Super+/");
+    expect(hintsText(overlay)).not.toContain("Ctrl+Alt+W");
   });
 
   it("marks the overlay input focused when BTW opens so the cursor stays in the composer", async () => {
@@ -3109,6 +3803,78 @@ describe("btw runtime behavior", () => {
     expect(secondRender[0]).toContain("┌");
     expect(secondRender.at(-1)).toContain("└");
     expect(firstRender.length).toBe(secondRender.length);
+  });
+
+  it("windows the transcript viewport onto the newest rows and reports the hidden span when scrolled back", async () => {
+    const harness = createHarness();
+    // Zero-padded so no label is a prefix of another.
+    const answer = Array.from(
+      { length: 40 },
+      (_, index) => `answer line ${String(index + 1).padStart(2, "0")}`,
+    ).join("\n\n");
+    promptStreamMock.mockImplementationOnce(() => streamAnswer(answer));
+
+    await harness.runSessionStart();
+    await harness.command("btw", "first question");
+
+    const overlay = harness.latestOverlayComponent();
+    const frame = () => paintedFrame(overlay);
+
+    // Tail-following by default: only rows hidden above.
+    expect(frame()).toContain("answer line 40");
+    expect(frame()).not.toContain("answer line 01");
+    expect(frame()).toMatch(/↑\d+ ↓0/);
+
+    // Scrolled to the top (scrollTranscript clamps): only rows hidden below.
+    for (let i = 0; i < 200; i++) overlay.handleInput("\x1b[A");
+    const scrolled = frame();
+    expect(scrolled).toContain("answer line 01");
+    expect(scrolled).not.toContain("answer line 40");
+    expect(scrolled).toMatch(/↑0 ↓[1-9]/);
+
+    // Scrolling past the bottom re-arms tail following: later rows are followed without
+    // a keypress. Emitted directly, since onSubmit re-arms it on its own.
+    for (let i = 0; i < 400; i++) overlay.handleInput("\x1b[B");
+    expect(frame()).toContain("answer line 40");
+    expect(frame()).toMatch(/↑\d+ ↓0/);
+    const record = subSessionRecords[0];
+    const tailMessage = makeAssistantMessage("tail line after re-arm");
+    record.emit({ type: "turn_start" });
+    record.emit({ type: "message_start", message: tailMessage });
+    record.emit({ type: "message_end", message: tailMessage });
+    record.emit({ type: "turn_end", message: tailMessage, toolResults: [] });
+    overlay.refresh();
+    expect(frame()).toContain("tail line after re-arm");
+    expect(frame()).not.toContain("answer line 01");
+    expect(frame()).toMatch(/↑\d+ ↓0/);
+  });
+
+  it("preserves a paused transcript position across two Alt+H height toggles", async () => {
+    const harness = createHarness();
+    setTerminalRows(24);
+    const answer = Array.from(
+      { length: 40 },
+      (_, index) => `answer line ${String(index + 1).padStart(2, "0")}`,
+    ).join("\n\n");
+    promptStreamMock.mockImplementationOnce(() => streamAnswer(answer));
+
+    await harness.runSessionStart();
+    await harness.command("btw", "first question");
+    const overlay = harness.latestOverlayComponent();
+    const scrollSpan = () => {
+      const match = paintedFrame(overlay).match(/↑(\d+) ↓(\d+)/);
+      if (!match) throw new Error("Expected the transcript scroll summary");
+      return { above: Number(match[1]), below: Number(match[2]) };
+    };
+
+    overlay.handleInput("\x1b[A");
+    const pausedPosition = scrollSpan();
+    expect(pausedPosition.below).toBe(1);
+
+    overlay.handleInput("\x1bh");
+    scrollSpan();
+    overlay.handleInput("\x1bh");
+    expect(scrollSpan()).toEqual(pausedPosition);
   });
 
   it("keeps the BTW modal at a fixed reading height, uses one frame color, and preserves stacked body indentation", async () => {
@@ -3204,7 +3970,7 @@ describe("btw runtime behavior", () => {
     const overlay = harness.latestOverlayComponent();
     const transcript = transcriptText(overlay);
     expect(transcript).toContain("还没有 BTW 线程，提一个侧问即可开始。");
-    expect(overlay.statusText.text).toContain("已新建 BTW 线程。");
+    expect(statusText(overlay)).toContain("已新建 BTW 线程。");
   });
 
   it("switching between /btw:tangent and /btw appends reset markers and tangent requests omit inherited main-session conversation", async () => {
@@ -3315,7 +4081,7 @@ describe("btw runtime behavior", () => {
     const overlay = harness.latestOverlayComponent();
     const overlayHandle = harness.overlayHandles.at(-1);
     const activeRecord = subSessionRecords[0];
-    expect(overlay.statusText.text).toContain("正在运行工具：read");
+    expect(statusText(overlay)).toContain("正在运行工具：read");
     expect(activeRecord.getIsStreaming()).toBe(true);
 
     await harness.command("btw:clear", "");
@@ -3353,7 +4119,7 @@ describe("btw runtime behavior", () => {
       const transcript = transcriptText(overlay);
       expect(transcript).toContain("你  restored q");
       expect(transcript).toContain("restored a");
-      expect(overlay['modeText'].text).toContain("BTW 侧聊");
+      expect(modeText(overlay)).toContain("BTW 侧聊");
     }
   });
 
@@ -3390,7 +4156,7 @@ describe("btw runtime behavior", () => {
     expect(record.session.dispose).toHaveBeenCalledTimes(1);
     expect(overlayHandle?.hideCalls).toBe(1);
     expect(harness.notifications.at(-1)).toEqual({
-      message: "Injected BTW thread (2 exchanges).",
+      message: "已将 BTW 线程注入主会话（2 轮对话）。",
       type: "info",
     });
 
@@ -3433,7 +4199,7 @@ describe("btw runtime behavior", () => {
     expect(record.session.abort).not.toHaveBeenCalled();
     expect(record.getListenerCount()).toBe(1);
     expect(overlayHandle?.isHidden()).toBe(false);
-    expect(overlay.statusText.text).toContain("就绪。Enter 提交；Esc 关闭但保留线程。");
+    expect(statusText(overlay)).toContain("就绪。Enter 提交；Esc 关闭但保留线程。");
     expect(transcriptText(overlay)).toContain("还没有 BTW 线程，提一个侧问即可开始。");
     expect(harness.notifications.at(-1)).toEqual({
       message: "没有可注入的 BTW 线程。",
@@ -3481,7 +4247,7 @@ describe("btw runtime behavior", () => {
       "User: first question\nAssistant: First answer\n\n---\n\nUser: second question\nAssistant: Second answer",
     );
     expect(harness.notifications.at(-1)).toEqual({
-      message: "Copied the BTW thread (2 exchanges) to the clipboard.",
+      message: "已复制 BTW 线程到剪贴板（2 轮对话）。",
       type: "info",
     });
   });
@@ -3557,7 +4323,7 @@ describe("btw runtime behavior", () => {
     expect(record.session.compact).toHaveBeenCalledWith("keep the decisions");
     expect(record.session.dispose).not.toHaveBeenCalled();
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
-    expect(overlay.statusText.text).toContain("已压缩 BTW 会话上下文，隐藏线程已保留。");
+    expect(statusText(overlay)).toContain("已压缩 BTW 会话上下文，隐藏线程已保留。");
     expect(harness.notifications.at(-1)).toEqual({
       message: "已压缩 BTW 会话上下文，隐藏线程已保留。",
       type: "info",
@@ -3600,7 +4366,7 @@ describe("btw runtime behavior", () => {
     await harness.command("btw:compact", "");
 
     expect(harness.notifications.at(-1)).toEqual({ message: "compaction exploded", type: "error" });
-    expect(harness.latestOverlayComponent().statusText.text).toContain("压缩失败，线程已保留。");
+    expect(statusText(harness.latestOverlayComponent())).toContain("压缩失败，线程已保留。");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
 
@@ -3633,7 +4399,7 @@ describe("btw runtime behavior", () => {
       message: "BTW 线程太短，无需压缩。线程已保留。",
       type: "warning",
     });
-    expect(harness.latestOverlayComponent().statusText.text).toContain(
+    expect(statusText(harness.latestOverlayComponent())).toContain(
       "BTW 线程太短，无需压缩。线程已保留。",
     );
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
@@ -3655,7 +4421,7 @@ describe("btw runtime behavior", () => {
       message: "这个 BTW 线程已经压缩过了。",
       type: "warning",
     });
-    expect(harness.latestOverlayComponent().statusText.text).toContain("这个 BTW 线程已经压缩过了。");
+    expect(statusText(harness.latestOverlayComponent())).toContain("这个 BTW 线程已经压缩过了。");
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(record.session.dispose).not.toHaveBeenCalled();
   });
@@ -3956,7 +4722,7 @@ describe("btw runtime behavior", () => {
     expect(summaryRecord.session.dispose).toHaveBeenCalledTimes(1);
     expect(overlayHandle?.hideCalls).toBe(1);
     expect(harness.notifications.at(-1)).toEqual({
-      message: "Injected BTW summary (2 exchanges).",
+      message: "已将 BTW 总结注入主会话（2 轮对话）。",
       type: "info",
     });
 
@@ -3994,7 +4760,7 @@ describe("btw runtime behavior", () => {
 
     const overlay = harness.latestOverlayComponent();
     overlay.refresh();
-    expect(overlay.statusText.text).toContain("总结失败，线程已保留，可重试或直接注入。");
+    expect(statusText(overlay)).toContain("总结失败，线程已保留，可重试或直接注入。");
     expect(transcriptText(overlay)).toContain("你  first question");
     expect(transcriptText(overlay)).toContain("First answer");
     expect(harness.notifications.at(-1)).toEqual({
@@ -4025,7 +4791,7 @@ describe("btw runtime behavior", () => {
     expect(transcript).not.toContain("First answer");
     expect(transcript).toContain("你  replacement question");
     expect(transcript).toContain("Replacement answer");
-    expect(overlay['modeText'].text).toContain("BTW");
+    expect(modeText(overlay)).toContain("BTW");
   });
 
   it("in-modal /btw:tangent reuses command semantics by switching modes and dropping inherited main-session context", async () => {
@@ -4061,7 +4827,7 @@ describe("btw runtime behavior", () => {
     expect(transcript).toContain("你  tangent start");
     expect(transcript).toContain("default:tangent start");
     expect(transcript).not.toContain("你  contextual start");
-    expect(overlay['modeText'].text).toContain("BTW 侧聊");
+    expect(modeText(overlay)).toContain("BTW 侧聊");
   });
 
   it("in-modal /btw:inject reuses command semantics by handing off to the main session and dismissing the overlay", async () => {
@@ -4112,7 +4878,7 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(resetCountBefore);
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(2);
     expect(harness.notifications.some((entry) => entry.message.includes("Unsupported slash input in BTW"))).toBe(false);
-    expect(overlay.statusText.text).toContain("可以继续追问了");
+    expect(statusText(overlay)).toContain("可以继续追问了");
     expect(transcriptText(overlay)).toContain("你  /plan do something else");
     expect(transcriptText(overlay)).toContain("Slash answer");
   });
@@ -4144,7 +4910,7 @@ describe("btw runtime behavior", () => {
     expect(getCustomEntries(harness.entries, "btw-thread-entry")).toHaveLength(1);
     expect(getCustomEntries(harness.entries, "btw-thread-reset")).toHaveLength(0);
     expect(harness.sentUserMessages).toHaveLength(0);
-    expect(overlay.statusText.text).toContain("请求失败，线程已保留，可重试或继续追问。");
+    expect(statusText(overlay)).toContain("请求失败，线程已保留，可重试或继续追问。");
     expect(transcriptText(overlay)).toContain("你  first question");
     expect(transcriptText(overlay)).toContain("First answer");
     expect(transcriptText(overlay)).toContain("你  /plan fail loudly");
@@ -4177,21 +4943,22 @@ describe("btw runtime behavior", () => {
 
   it("context filtering excludes BTW notes from main-session context while leaving non-BTW messages intact", async () => {
     const harness = createHarness();
-    const results = await harness.runEvent("context", {
-      messages: [
-        { role: "user", content: [{ type: "text", text: "keep me" }] },
-        { role: "custom", customType: "btw-note", content: "drop me" },
-        { role: "assistant", content: [{ type: "text", text: "keep assistant" }] },
-      ],
-    });
+    const user = { role: "user", content: [{ type: "text", text: "keep me" }] };
+    const assistant = { role: "assistant", content: [{ type: "text", text: "keep assistant" }] };
+    // Read-only messages (package.json `pi.messages`): the handler gets the conversation's own
+    // objects, so it must return them untouched rather than edit or copy them.
+    const messages = [user, { role: "custom", customType: "btw-note", content: "drop me" }, assistant];
+    for (const message of messages) {
+      for (const block of Array.isArray(message.content) ? message.content : []) Object.freeze(block);
+      Object.freeze(message.content);
+      Object.freeze(message);
+    }
+    const results = await harness.runEvent("context", { messages });
 
     expect(results).toHaveLength(1);
-    expect(results[0]).toEqual({
-      messages: [
-        { role: "user", content: [{ type: "text", text: "keep me" }] },
-        { role: "assistant", content: [{ type: "text", text: "keep assistant" }] },
-      ],
-    });
+    expect((results[0] as { messages: unknown[] }).messages).toHaveLength(2);
+    expect((results[0] as { messages: unknown[] }).messages[0]).toBe(user);
+    expect((results[0] as { messages: unknown[] }).messages[1]).toBe(assistant);
   });
 
   it("keeps every overlay line within the supplied width when the draft is longer than the terminal", async () => {
@@ -4209,92 +4976,242 @@ describe("btw runtime behavior", () => {
     expect(inputLine.endsWith("│")).toBe(true);
   });
 
-  describe("overlay render height vs maxHeight", () => {
-    function resolveOverlayMaxHeight(rows: number): number {
-      const marginTop = 1;
-      const availHeight = Math.max(1, rows - marginTop);
-      const parsed = Math.floor((rows * 78) / 100);
-      return Math.max(1, Math.min(parsed, availHeight));
+  describe("overlay dialog height", () => {
+    // Hardcoded from the layout rules — [terminal rows, window rows, full rows] — so the
+    // assertions stay independent of the function they check. Window is 78% of the terminal
+    // with an 18-row floor and a 32-row cap, clamped to rows - 2; 33 rows pins floor rounding
+    // (25.74 -> 25), 50 and 80 rows pin the cap.
+    const DIALOG_ROWS = [
+      [12, 10, 11],
+      [14, 12, 13],
+      [17, 15, 16],
+      [19, 17, 18],
+      [23, 18, 22],
+      [24, 18, 23],
+      [27, 21, 26],
+      [30, 23, 29],
+      [33, 25, 32],
+      [40, 31, 39],
+      [50, 32, 49],
+      [80, 32, 79],
+    ] as const;
+
+    for (const [rows, windowRows, fullRows] of DIALOG_ROWS) {
+      it(`sizes the dialog to ${windowRows} window / ${fullRows} full rows on a ${rows}-row terminal`, () => {
+        expect(getBtwDialogRows("window", rows)).toBe(windowRows);
+        expect(getBtwDialogRows("full", rows)).toBe(fullRows);
+      });
     }
 
-    function withStdoutRows(rows: number): { restore: () => void } {
-      const stdout = process.stdout as NodeJS.WriteStream & { rows?: number };
-      const descriptor = Object.getOwnPropertyDescriptor(stdout, "rows");
-      Object.defineProperty(stdout, "rows", { value: rows, configurable: true });
-      return {
-        restore() {
-          if (descriptor) {
-            Object.defineProperty(stdout, "rows", descriptor);
-          } else {
-            delete (stdout as { rows?: number }).rows;
-          }
-        },
-      };
-    }
-
-    for (const rows of [24, 30, 35, 42, 50]) {
-      it(`render() fits maxHeight and keeps bottom border at ${rows} rows`, async () => {
-        const { restore } = withStdoutRows(rows);
-        try {
-          const harness = createHarness();
-          await harness.runSessionStart();
-          await harness.command("btw", "");
-          const overlay = harness.latestOverlayComponent();
-          const lines = overlay.render(80) as string[];
-          const maxHeight = resolveOverlayMaxHeight(rows);
-          expect(lines.length).toBeLessThanOrEqual(maxHeight);
-          expect(lines.at(-1)).toMatch(/└/);
-        } finally {
-          restore();
+    for (const mode of ["window", "full"] as const) {
+      it(`never outgrows the space Pi leaves the ${mode} dialog on any terminal`, () => {
+        // 100% maxHeight resolves to rows - 1 under Pi's 1-row top margin; under 11 rows
+        // nothing fits the frame, so the scan starts there.
+        for (let rows = 11; rows <= 140; rows++) {
+          expect(getBtwDialogRows(mode, rows), `${mode} at ${rows} rows`).toBeLessThanOrEqual(rows - 1);
         }
+      });
+    }
+
+    it("reads the live TUI terminal rather than process.stdout", async () => {
+      const harness = createHarness();
+      await harness.runSessionStart();
+      await harness.command("btw", "");
+      const overlay = harness.latestOverlayComponent();
+
+      // The suite pins process.stdout.rows at 40; a terminal claiming 24 rows has to win, since
+      // Pi resolves the overlay maxHeight from that same terminal.
+      Object.defineProperty(overlay.tui.terminal, "rows", { value: 24, configurable: true });
+      const lines = overlay.render(80) as string[];
+
+      expect(getBtwDialogRows("window", 24)).not.toBe(getBtwDialogRows("window", BTW_TEST_TERMINAL_ROWS));
+      expect(lines).toHaveLength(getBtwDialogRows("window", 24));
+    });
+
+    it("falls back to a 30-row terminal when no usable size is reported", () => {
+      expect(getBtwDialogRows("window")).toBe(getBtwDialogRows("window", 30));
+      expect(getBtwDialogRows("full", Number.NaN)).toBe(getBtwDialogRows("full", 30));
+      expect(getBtwDialogRows("full", 0)).toBe(getBtwDialogRows("full", 30));
+    });
+
+    it("falls back to process.stdout rows when the TUI terminal reports none", async () => {
+      const harness = createHarness();
+      await harness.runSessionStart();
+      await harness.command("btw", "");
+      const overlay = harness.latestOverlayComponent();
+
+      // The pinned stdout rows take over only when the live terminal has no row count of its own.
+      Object.defineProperty(overlay.tui.terminal, "rows", { value: undefined, configurable: true });
+      const lines = overlay.render(80) as string[];
+
+      expect(getBtwDialogRows("window", BTW_TEST_TERMINAL_ROWS)).not.toBe(getBtwDialogRows("window", 30));
+      expect(lines).toHaveLength(getBtwDialogRows("window", BTW_TEST_TERMINAL_ROWS));
+    });
+
+    for (const [rows, windowRows, fullRows] of DIALOG_ROWS) {
+      if (rows < 24) {
+        continue;
+      }
+      it(`renders both heights with the bottom rule intact at ${rows} rows`, async () => {
+        setTerminalRows(rows);
+        const harness = createHarness();
+        await harness.runSessionStart();
+        await harness.command("btw", "");
+
+        const overlay = harness.latestOverlayComponent();
+        const windowLines = overlay.render(80) as string[];
+        expect(windowLines).toHaveLength(windowRows);
+        expect(windowLines.at(-1)).toMatch(/└/);
+
+        overlay.handleInput("\x1bh");
+        const fullLines = overlay.render(80) as string[];
+        expect(fullLines).toHaveLength(fullRows);
+        expect(fullLines.at(-1)).toMatch(/└/);
       });
     }
   });
 });
-describe("configurable BTW focus shortcuts", () => {
-  it("uses the built-in defaults when PI_BTW_FOCUS_KEYS is unset or blank", () => {
-    expect(resolveBtwFocusShortcuts({})).toEqual(["ctrl+alt+f"]);
-    expect(resolveBtwFocusShortcuts({ PI_BTW_FOCUS_KEYS: "   " })).toEqual([
-      "ctrl+alt+f",
-    ]);
+
+describe("configurable BTW focus shortcuts and layout bindings end to end", () => {
+  beforeEach(resetBtwRuntimeMocks);
+  // Bindings resolve once at module load, so a configured list needs its own module instance:
+  // resetModules() drops the shared import and the dynamic import re-reads the variables.
+  async function importConfiguredExtension(env: { focus?: string; width?: string; height?: string }) {
+    const saved = {
+      focus: process.env.PI_BTW_FOCUS_KEYS,
+      width: process.env.PI_BTW_WIDTH_KEYS,
+      height: process.env.PI_BTW_HEIGHT_KEYS,
+    };
+    const apply = (name: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    };
+    apply("PI_BTW_FOCUS_KEYS", env.focus);
+    apply("PI_BTW_WIDTH_KEYS", env.width);
+    apply("PI_BTW_HEIGHT_KEYS", env.height);
+    vi.resetModules();
+    try {
+      return await import("../extensions/btw");
+    } finally {
+      apply("PI_BTW_FOCUS_KEYS", saved.focus);
+      apply("PI_BTW_WIDTH_KEYS", saved.width);
+      apply("PI_BTW_HEIGHT_KEYS", saved.height);
+    }
+  }
+
+  it("registers every configured width key, not just the first, and drops the replaced default", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ width: "ctrl+b,alt+x" });
+      const harness = createHarness([], { extension: mod.default });
+
+      // A loop that registered only the first entry would fail here.
+      expect([...harness.shortcuts.keys()].sort()).toEqual(
+        ["ctrl+alt+f", "ctrl+b", "alt+x", "alt+h"].sort(),
+      );
+
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "78%" });
+      expect(hintsText(harness.latestOverlayComponent())).not.toContain("Alt+F");
+
+      await harness.shortcut("alt+x");
+      await flushAsyncWork();
+      expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "100%" });
+      const fullOverlay = harness.latestOverlayComponent();
+      expect(hintsText(fullOverlay)).toContain("Ctrl+B 宽度");
+      expect(statusText(fullOverlay)).toContain("Ctrl+B 恢复窗口宽度。");
+      expect(statusText(fullOverlay)).not.toContain("Alt+F");
+
+      // Raw terminal bytes reach the overlay's own matcher too.
+      harness.latestOverlayComponent().handleInput("\x02");
+      await flushAsyncWork();
+      expect(harness.overlays.at(-1)?.factoryOptions?.overlayOptions).toMatchObject({ width: "78%" });
+
+      // "alt+f" is replaced, not kept as an extra binding.
+      await expect(harness.shortcut("alt+f")).rejects.toThrow("Missing shortcut: alt+f");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it("replaces the defaults with a normalized, de-duplicated override list", () => {
-    expect(
-      resolveBtwFocusShortcuts({ PI_BTW_FOCUS_KEYS: "Ctrl+/ , ctrl+alt+b, CTRL+/ " }),
-    ).toEqual(["ctrl+/", "ctrl+alt+b"]);
+  it("binds only the configured focus keys in the overlay and in the hint line", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ focus: "alt+g" });
+      const harness = createHarness([], { extension: mod.default });
+      expect([...harness.shortcuts.keys()].sort()).toEqual(["alt+g", "alt+f", "alt+h"].sort());
+
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      const overlay = harness.latestOverlayComponent();
+      const handle = harness.overlayHandles.at(-1);
+      overlay.refresh();
+      expect(hintsText(overlay)).toBe("Esc · ↑↓ 滚动 · Alt+G 切换焦点 · Alt+F 宽度 · Alt+H 高度");
+
+      // Neither path may keep the replaced default.
+      overlay.handleInput("\u001b\u0006");
+      expect(handle?.isFocused()).toBe(true);
+      await expect(harness.shortcut("ctrl+alt+f")).rejects.toThrow("Missing shortcut: ctrl+alt+f");
+
+      overlay.handleInput("\u001bg");
+      expect(handle?.isFocused()).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it("drops unparseable entries but keeps the valid ones", () => {
-    expect(
-      resolveBtwFocusShortcuts({ PI_BTW_FOCUS_KEYS: "cmd+/,ctrl+/,control+x,super+enter" }),
-    ).toEqual(["ctrl+/", "super+enter"]);
+  it("toggles the dialog height with a configured height key and drops Alt+h", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ height: "ctrl+y,alt+j" });
+      const harness = createHarness([], { extension: mod.default });
+      expect([...harness.shortcuts.keys()].sort()).toEqual(["ctrl+alt+f", "alt+f", "ctrl+y", "alt+j"].sort());
+
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      const overlay = harness.latestOverlayComponent();
+      overlay.refresh();
+      expect(hintsText(overlay)).toBe("Esc · ↑↓ 滚动 · Ctrl+Alt+F 切换焦点 · Alt+F 宽度 · Ctrl+Y 高度");
+
+      await harness.shortcut("ctrl+y");
+      await flushAsyncWork();
+      expect(statusText(overlay)).toContain("满高模式");
+
+      await harness.shortcut("alt+j");
+      await flushAsyncWork();
+      expect(statusText(overlay)).toContain("窗口高度");
+
+      // The replaced default is not kept as an extra binding.
+      await expect(harness.shortcut("alt+h")).rejects.toThrow("Missing shortcut: alt+h");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
-  it("falls back to defaults when no override entry is usable", () => {
-    expect(resolveBtwFocusShortcuts({ PI_BTW_FOCUS_KEYS: "cmd+/, bogus+++" })).toEqual([
-      "ctrl+alt+f",
-    ]);
-  });
+  it("leaves a refused list unbindable instead of restoring the default", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const mod = await importConfiguredExtension({ focus: "escape" });
+      const harness = createHarness([], { extension: mod.default });
+      expect([...harness.shortcuts.keys()].sort()).toEqual(["alt+f", "alt+h"].sort());
+      expect(warn).toHaveBeenCalledWith(
+        "pi-btw：PI_BTW_FOCUS_KEYS 跳过 escape。除功能键外，按键必须带 Ctrl、Alt 或 Super，仅带 Shift 无效。",
+      );
 
-  it("validates identifiers against the pi-tui key grammar", () => {
-    expect(isValidFocusShortcut("ctrl+/")).toBe(true);
-    expect(isValidFocusShortcut("super+enter")).toBe(true);
-    expect(isValidFocusShortcut("f5")).toBe(true);
-    expect(isValidFocusShortcut("a")).toBe(true);
-    expect(isValidFocusShortcut("cmd+/")).toBe(false);
-    expect(isValidFocusShortcut("control+x")).toBe(false);
-    expect(isValidFocusShortcut("ctrl+ctrl+/")).toBe(false);
-    expect(isValidFocusShortcut("ctrl+")).toBe(false);
-    expect(isValidFocusShortcut("")).toBe(false);
-  });
+      await harness.runSessionStart();
+      await harness.command("btw", "overlay question");
+      const overlay = harness.latestOverlayComponent();
+      const handle = harness.overlayHandles.at(-1);
+      overlay.refresh();
+      expect(hintsText(overlay)).toBe("Esc · ↑↓ 滚动 · Alt+F 宽度 · Alt+H 高度");
 
-  it("describes shortcuts with a human-readable label", () => {
-    expect(describeFocusShortcuts(["ctrl+alt+f"])).toBe(
-      "Ctrl+Alt+F",
-    );
-    expect(describeFocusShortcuts(["ctrl+/"])).toBe("Ctrl+/");
-    expect(describeFocusShortcuts([])).toBe("");
+      // A disabled toggle must not fall back to Ctrl+Alt+F.
+      overlay.handleInput("\u001b\u0006");
+      expect(handle?.isFocused()).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

@@ -1,24 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { initTheme, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS, visibleWidth, type TUI } from "@earendil-works/pi-tui";
-import { BtwOverlayComponent, BTW_COMMANDS } from "../extensions/btw";
-
-initTheme("dark", false);
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { BTW_COMMANDS } from "../extensions/btw";
+import { makeOverlay, pinTerminalRows, withTerminalRows } from "./helpers/overlay-harness";
 
 function fixture() {
   const submit = vi.fn();
   const dismiss = vi.fn();
-  const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text } as ExtensionContext["ui"]["theme"];
-  const keybindings = new KeybindingsManager({
-    ...TUI_KEYBINDINGS, "app.clear": { defaultKeys: "ctrl+c", description: "Clear composer" },
-  });
-  const overlay = new BtwOverlayComponent(
-    { mode: "fullscreen", requestRender: vi.fn() } as unknown as TUI,
-    theme, keybindings, () => [], () => null, () => "contextual", () => "window",
-    submit, dismiss, vi.fn(), vi.fn(),
-  );
+  const overlay = makeOverlay({ keys: { "app.clear": "ctrl+c" }, submit, dismiss });
   return { overlay, submit, dismiss };
 }
+
+pinTerminalRows(30);
 
 const down = "\x1b[B";
 const up = "\x1b[A";
@@ -86,11 +78,32 @@ describe("BTW composer completion with real Pi input", () => {
     }
   });
 
+  it("completes on a terminal too short to render the menu instead of submitting the partial command", () => {
+    // 12 rows -> 10-row window dialog: frame(9) + one transcript row leaves no menu row.
+    withTerminalRows(12, () => {
+      const { overlay, submit } = fixture();
+      overlay.setDraft("/btw:th");
+      expect(overlay.render(80).join("\n")).not.toContain("→ /btw:thinking");
+      overlay.handleInput("\r");
+      expect(submit).not.toHaveBeenCalledWith("/btw:th");
+      expect(overlay.getDraft()).toBe("/btw:thinking ");
+    });
+  });
+
+  it("does not move an invisible highlight with arrows when the menu has no row", () => {
+    // 12 rows -> 10-row window dialog: no menu row, so arrows must leave completion alone.
+    withTerminalRows(12, () => {
+      const { overlay } = fixture();
+      overlay.setDraft("/");
+      overlay.handleInput(down);
+      overlay.handleInput("\t");
+      expect(overlay.getDraft()).toBe("/btw ");
+    });
+  });
+
   it("clear removes suggestions and renders within the existing height and width", () => {
     const { overlay, dismiss } = fixture();
-    const rows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
-    Object.defineProperty(process.stdout, "rows", { value: 24, configurable: true });
-    try {
+    withTerminalRows(24, () => {
       const baseHeight = overlay.render(40).length;
       overlay.setDraft("/");
       const lines = overlay.render(40);
@@ -100,9 +113,6 @@ describe("BTW composer completion with real Pi input", () => {
       expect(overlay.getDraft()).toBe("");
       expect(overlay.render(40).join("\n")).not.toContain("→ /btw");
       expect(dismiss).not.toHaveBeenCalled();
-    } finally {
-      if (rows) Object.defineProperty(process.stdout, "rows", rows);
-      else Reflect.deleteProperty(process.stdout, "rows");
-    }
+    });
   });
 });

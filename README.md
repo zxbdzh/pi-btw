@@ -15,7 +15,7 @@ A small [pi](https://github.com/earendil-works/pi-mono) extension that adds a `/
 - supports `/btw:tangent` for a contextless side thread that does not inherit the current main-session conversation
 - supports `/btw:ask` for a read-only side thread that inherits main-session context but exposes only `read` / `grep` / `find` / `ls`
 - opens a focused BTW modal shell with its own composer and transcript
-- keeps the BTW overlay open while you switch focus back to the main editor with `Ctrl+Alt+F` (remappable through `PI_BTW_FOCUS_KEYS`)
+- keeps the BTW overlay open while you switch focus between it and the main editor with `Ctrl+Alt+F` (remappable)
 - keeps BTW thread entries out of the main agent's future context
 - supports BTW-only model and thinking overrides without changing the main thread settings
 - lets you inject the full thread, or a summary of it, back into the main agent
@@ -100,13 +100,17 @@ pi install /absolute/path/to/pi-btw
 - the focused composer keeps the terminal cursor at the BTW input for IME candidate positioning, including during background main-session redraws
 - mouse-wheel input over BTW scrolls its transcript without scrolling the main session, including at the top/bottom boundaries; recent Pi fullscreen versions route wheel input outside BTW to the main session (on Pi 0.85.x, switch focus to the main editor first)
 - `Up` / `Down` and `PageUp` / `PageDown` scroll the focused BTW transcript (Up/Down navigate suggestions while slash completion is open)
-- `Alt+f` toggles the overlay between the framed window layout (inset from the terminal edges) and a full-width layout
+- thinking blocks and tool results fold. The fold state lives in the overlay only: it is never written to settings, and `/btw:new`, `/btw:clear`, a mode switch, or a restored thread resets it
+  - thinking blocks: a folded block is one `思考 ...` row. Blocks follow the main thread's `hideThinkingBlock` (visible unless the main session hides thinking) on Pi 0.99.0 or newer, and stay visible on older Pi, which cannot read that setting. In Pi fullscreen mode a click anywhere inside a block folds just that block; `ctrl+t` (follows a remapped `app.thinking.toggle`) toggles every block
+  - tool results: each result sits directly under the call that produced it, even when parallel calls finish out of order. In Pi fullscreen mode a click inside a block folds that tool once its result has arrived; `ctrl+o` (follows a remapped `app.tools.expand`) toggles every tool. A folded result shows a 5-row preview ending in `...（按 ctrl+o 展开）`, the only sign of a fold since the badge row carries no arrow. An expanded result shows the whole output, capped like the main session at 2000 lines or 50KB, whichever hits first. A plain result carries no header row; a failure is labelled `↳ 错误` in the failure's colour, a capped result `↳ 已截断` (`↳ 错误 · 已截断` when both apply), and a tool still working keeps `↳ 运行中…` above the output it has streamed so far
+- `Alt+F` switches the overlay between its framed window and full-width layouts, preserving your draft. `Alt+H` switches between window height and full height in place, preserving the draft, cursor, transcript position, and slash completion
 - full-width mode makes terminal Shift+drag selection capture only the dialog's own text, which is handy for copying without pulling in surrounding main-screen content
 - window mode keeps the full box frame; full-width mode drops the side borders and corner glyphs (keeping only horizontal rules) so those border columns never land inside a drag selection
-- `Ctrl+Alt+F` toggles focus between BTW and the main editor without closing the overlay
-- set the `PI_BTW_FOCUS_KEYS` environment variable to remap these when they conflict with your window manager or terminal
-- the value is a comma-separated list of pi-tui key identifiers such as `PI_BTW_FOCUS_KEYS="ctrl+/,ctrl+alt+b"`; it replaces the defaults entirely
-- identifiers combine `ctrl`, `shift`, `alt`, and `super` with a single base key (letter, digit, symbol, or named key like `enter`/`f5`); blank or invalid entries are ignored, and the defaults are kept if none are usable
+- `Ctrl+Alt+F` toggles focus between BTW and the main editor without closing the overlay; the focus marker updates immediately
+- set `PI_BTW_FOCUS_KEYS`, `PI_BTW_WIDTH_KEYS`, or `PI_BTW_HEIGHT_KEYS` to remap a toggle that conflicts with your window manager or terminal. Each value is a comma-separated list of key identifiers such as `PI_BTW_FOCUS_KEYS="ctrl+/,ctrl+alt+b"` and replaces that toggle's defaults entirely
+- identifiers combine `ctrl`, `shift`, `alt`, and `super` with one base key (letter, digit, symbol, or named key like `enter`/`f5`). The base key needs `ctrl`, `alt`, or `super` unless it is an F-key. `escape` cannot be bound (bare `escape` dismisses the overlay, and pi-tui refuses any modifier on it). Unset uses the defaults. Bad entries warn and are skipped, and a configured list with no bindable keys disables that toggle
+- an explicit binding takes priority over a default. Within the same priority, a shared key stays with focus first, then width, then height. The losing list drops it with a warning
+- the hint line shows each toggle's first usable key and its name (`Ctrl+Alt+F 切换焦点 · Alt+F 宽度 · Alt+H 高度`)
 - while BTW is streaming, the first `Esc` aborts the request and keeps its partial transcript visible; press `Esc` again to dismiss
 - while BTW is idle, `Esc` dismisses the overlay immediately
 - BTW now opens top-centered so the main session remains visible underneath it

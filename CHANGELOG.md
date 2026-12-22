@@ -2,6 +2,85 @@
 
 All notable changes to this project are documented here.
 
+## [0.11.1] - 2026-12-21
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0, and with Pi-Bolt 1.5.0.
+
+Thanks @WhiCCX0 for the report and the measurements!
+
+### Added
+- `package.json` declares `"messages": "read-only"`, so Pi-Bolt hands pi-btw the conversation's
+  own messages instead of deep-copying the whole conversation before every request. Upstream
+  Pi ignores the key. (#90, fixes #89)
+
+### Fixed
+- Extensions loaded into BTW child sessions (`extensions` and `providerExtensions` in `btw.json`)
+  get copies of the main session's messages, so one that edits the messages it is handed, for
+  example in `session_before_compact` during `/btw:compact`, no longer changes the main
+  conversation. Children without extensions still share the messages, uncopied. (#90)
+
+## [0.11.0] - 2026-12-17
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
+
+Thanks @zghong for the reports and the fixes in this release!
+
+### Fixed
+- Shortcuts that would shadow the keys they control are refused: a base key needs `ctrl`, `alt`,
+  or `super` unless it is an F-key, so `PI_BTW_WIDTH_KEYS=escape` no longer binds `Esc`. (#84)
+- Modified `escape` bindings (e.g. `alt+escape`) are rejected instead of registering a key that
+  can never fire. (#84)
+- The overlay's hint line was too long for ordinary terminals and got cut with no sign, hiding
+  the width toggle and `Esc`; it now fits. (#84, fixes #82)
+- An open slash-completion menu now shares the dialog's rows instead of always taking five, so
+  the bottom border stays on screen on short terminals. (#86)
+- Shrinking the terminal while the dialog is open no longer slices its bottom rows on terminals
+  tall enough to hold the frame (11+ rows); shorter terminals still clip it, as before. (#86)
+
+### Added
+- `Alt+h` switches the dialog between window height and full height. Unlike `Alt+w` it re-lays
+  out in place, so the draft, cursor, transcript position, and slash completion survive the
+  switch, and the chosen layout stays for the session. (#86, fixes #85)
+- `PI_BTW_WIDTH_KEYS` remaps the width toggle and `PI_BTW_HEIGHT_KEYS` remaps the height toggle,
+  with the same comma-separated key lists as `PI_BTW_FOCUS_KEYS`. (#84, fixes #83; #86)
+
+### Changed
+- The hint line leads with `Esc` and shows each toggle's first configured key. (#84)
+- A configured key list is taken literally: bad entries warn and are skipped, and a list left
+  with nothing bindable disables that toggle instead of falling back to the defaults. (#84)
+- A key bound by more than one toggle stays with focus, then width, then height; the later
+  toggle drops it with a warning. (#84, #86)
+
+## [0.10.1] - 2026-12-14
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
+
+### Fixed
+- A tool call row no longer doubles a backslash in the model's arguments (except right before a
+  quote or control character). A real line break still reads as a literal `\n`.
+  Thanks @zghong for the report and the fix! (#80, fixes #79)
+
+### Changed
+- The overlay no longer rebuilds a hidden copy of its transcript widgets on every streamed
+  event; it paints only what is shown. Thanks @zghong! (#81)
+
+## [0.10.0] - 2026-12-12
+
+Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.10.0.
+
+### Added
+- Thinking blocks in the BTW overlay fold to a single `Thinking ...` row: click a
+  block (Pi fullscreen mode) to fold it, or press `ctrl+t` to toggle every block.
+  Thinking follows the main thread's `hideThinkingBlock` on Pi 0.99.0+ and stays
+  visible on older Pi; the overlay never writes that setting.
+- Tool results fold the same way. `ctrl+o` toggles every tool, and a click folds one
+  tool once its result has arrived. A folded result shows a 5-row preview ending in
+  `... (ctrl+o to expand)`.
+- An expanded tool result is capped like the main session at 2000 lines or 50KB,
+  whichever hits first. A result now carries a header row only where it has something
+  to say: `↳ error`, `↳ truncated`, or `↳ running…` while the call is still working.
+  Thanks @zghong for the report and the fix! (#77, fixes #76)
+
 ## [0.9.1] - 2026-12-10
 
 Supports Pi 0.85.1 through 1.x. Tested with Pi 0.85.1, 1.5.0, and 1.9.0.

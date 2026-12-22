@@ -2,6 +2,10 @@ import {
   buildSessionContext,
   copyToClipboard,
   createAgentSession,
+  DEFAULT_MAX_BYTES,
+  DEFAULT_MAX_LINES,
+  formatSize,
+  truncateHead,
   createExtensionRuntime,
   getAgentDir,
   getMarkdownTheme,
@@ -33,8 +37,8 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
   type Focusable,
+  type Keybinding,
   type KeybindingsManager,
-  type KeyId,
   type MarkdownTheme,
   type OverlayHandle,
   type OverlayOptions,
@@ -42,6 +46,14 @@ import {
   type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { loadBtwExtensionResources, readBtwExtensionSources, readBtwProviderExtensionSources, readBtwWorkspaceMode } from "./btw-extension-tools";
+import {
+  BTW_SHORTCUT_TOGGLES,
+  canonicalShortcutKey,
+  buildBtwShortcutHint,
+  getBtwShortcutToggleHint,
+  resolveBtwShortcutBindings,
+  type BtwShortcutAction,
+} from "./btw-shortcuts";
 import { createBtwSshWorkspace, type BtwSshWorkspace } from "./btw-ssh-workspace";
 
 export const BTW_COMMANDS = [
@@ -64,122 +76,19 @@ const BTW_ENTRY_TYPE = "btw-thread-entry";
 const BTW_RESET_TYPE = "btw-thread-reset";
 const BTW_MODEL_OVERRIDE_TYPE = "btw-model-override";
 const BTW_THINKING_OVERRIDE_TYPE = "btw-thinking-override";
-const BTW_DEFAULT_FOCUS_SHORTCUTS: readonly KeyId[] = [Key.ctrlAlt("f")];
-const BTW_FOCUS_KEYS_ENV = "PI_BTW_FOCUS_KEYS";
-const BTW_FOCUS_MODIFIERS = new Set(["ctrl", "shift", "alt", "super"]);
-// Mirrors the SpecialKey union in @earendil-works/pi-tui keys.d.ts (lower-cased).
-const BTW_FOCUS_SPECIAL_KEYS = new Set([
-  "escape", "esc", "enter", "return", "tab", "space", "backspace", "delete", "insert", "clear",
-  "home", "end", "pageup", "pagedown", "up", "down", "left", "right",
-  "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
-]);
-// Symbols from the SymbolKey union (letters/digits are matched directly).
-const BTW_FOCUS_SYMBOL_KEYS = new Set([
-  "`", "-", "=", "[", "]", "\\", ";", "'", ",", ".", "/", "!", "@", "#", "$", "%", "^", "&", "*",
-  "(", ")", "_", "+", "|", "~", "{", "}", ":", "<", ">", "?",
-]);
+const BTW_SHORTCUT_BINDINGS = resolveBtwShortcutBindings();
 
-/**
- * Resolve the BTW overlay focus-toggle shortcuts.
- *
- * Users whose window manager or terminal claims the default shortcuts can override them by
- * setting PI_BTW_FOCUS_KEYS to a comma-separated list of pi-tui key identifiers
- * (e.g. "ctrl+/,ctrl+alt+b"). Blank, duplicate, or unparseable entries are ignored; if no
- * usable entries remain, the defaults are kept so focus toggling never becomes impossible.
- */
-export function resolveBtwFocusShortcuts(env: NodeJS.ProcessEnv = process.env): KeyId[] {
-  const raw = env[BTW_FOCUS_KEYS_ENV];
-  if (typeof raw !== "string" || raw.trim() === "") {
-    return [...BTW_DEFAULT_FOCUS_SHORTCUTS];
-  }
-
-  const seen = new Set<string>();
-  const shortcuts: KeyId[] = [];
-  for (const part of raw.split(",")) {
-    const candidate = part.trim().toLowerCase();
-    if (!candidate || seen.has(candidate) || !isValidFocusShortcut(candidate)) {
-      continue;
-    }
-    seen.add(candidate);
-    shortcuts.push(candidate as KeyId);
-  }
-
-  return shortcuts.length > 0 ? shortcuts : [...BTW_DEFAULT_FOCUS_SHORTCUTS];
+function matchesBtwShortcut(data: string, action: BtwShortcutAction): boolean {
+  return BTW_SHORTCUT_BINDINGS[action].some((shortcut) => matchesKey(data, shortcut));
 }
 
-/**
- * Validate a candidate against the pi-tui KeyId grammar: zero or more distinct recognized
- * modifiers followed by exactly one base key (letter, digit, symbol, or named special key).
- * Rejects typos like "cmd+/" or "control+x" and duplicate/empty segments.
- */
-export function isValidFocusShortcut(candidate: string): boolean {
-  const segments = candidate.split("+");
-  const base = segments.pop();
-  if (base === undefined || !isValidFocusBaseKey(base)) {
-    return false;
-  }
+export type BtwOverlayLayoutMode = "window" | "full";
+const BTW_LAYOUT_MODE_CYCLE: readonly BtwOverlayLayoutMode[] = ["window", "full"];
 
-  const seen = new Set<string>();
-  for (const segment of segments) {
-    if (!BTW_FOCUS_MODIFIERS.has(segment) || seen.has(segment)) {
-      return false;
-    }
-    seen.add(segment);
-  }
-
-  return true;
+function nextBtwPreset<T>(cycle: readonly T[], current: T): T {
+  const index = cycle.indexOf(current);
+  return cycle[(index + 1 + cycle.length) % cycle.length];
 }
-
-function isValidFocusBaseKey(base: string): boolean {
-  if (base.length === 1) {
-    return /[a-z0-9]/.test(base) || BTW_FOCUS_SYMBOL_KEYS.has(base);
-  }
-  return BTW_FOCUS_SPECIAL_KEYS.has(base);
-}
-
-function formatFocusShortcutLabel(shortcut: KeyId): string {
-  return shortcut
-    .split("+")
-    .map((segment) => {
-      switch (segment) {
-        case "ctrl":
-          return "Ctrl";
-        case "alt":
-          return "Alt";
-        case "shift":
-          return "Shift";
-        case "super":
-          return "Super";
-        default:
-          return segment.length === 1 ? segment.toUpperCase() : segment;
-      }
-    })
-    .join("+");
-}
-
-export function describeFocusShortcuts(shortcuts: readonly KeyId[]): string {
-  const labels = shortcuts.map(formatFocusShortcutLabel);
-  if (labels.length <= 1) {
-    return labels[0] ?? "";
-  }
-  return `${labels.slice(0, -1).join(", ")} or ${labels[labels.length - 1]}`;
-}
-
-const BTW_FOCUS_SHORTCUTS: readonly KeyId[] = resolveBtwFocusShortcuts();
-const BTW_FOCUS_SHORTCUTS_LABEL = describeFocusShortcuts(BTW_FOCUS_SHORTCUTS);
-
-function matchesBtwFocusShortcut(data: string): boolean {
-  return BTW_FOCUS_SHORTCUTS.some((shortcut) => matchesKey(data, shortcut));
-}
-
-/** Toggles the overlay between framed "window" width and edge-to-edge "full" width. */
-const BTW_WIDTH_TOGGLE_SHORTCUT: KeyId = Key.alt("f");
-
-function matchesBtwWidthToggle(data: string): boolean {
-  return matchesKey(data, BTW_WIDTH_TOGGLE_SHORTCUT);
-}
-
-type BtwOverlayWidthMode = "window" | "full";
 
 const BTW_SYSTEM_PROMPT = [
   "You are having an aside conversation with the user, separate from their main working session.",
@@ -325,7 +234,7 @@ function createBtwResourceLoader(
   tools: readonly string[] | (() => readonly string[]),
   appendSystemPrompt: string[] = [BTW_SYSTEM_PROMPT],
   extensionResources?: ResourceLoader,
-  workspaceLabel = `本地 ${ctx.cwd}`,
+  workspaceLabel = `local ${ctx.cwd}`,
 ): ResourceLoader {
   const extensionsResult = extensionResources?.getExtensions() ?? { extensions: [], errors: [], runtime: createExtensionRuntime() };
   // Keep the parent prompt verbatim: providers such as pi-claude-bridge resolve the
@@ -401,7 +310,7 @@ const PROVIDER_OWNERSHIP_ERROR = /native session request receipt|provider owners
 
 export function explainProviderOwnershipError(message: string): string {
   return PROVIDER_OWNERSHIP_ERROR.test(message)
-    ? `${message}\nBTW needs this model's provider extension loaded in its own session. Add it to "providerExtensions" in btw.json (for example {"providerExtensions": ["npm:pi-cursor-sdk"]}), then run /btw:clear.`
+    ? `${message}\nBTW 需要在自己的会话中加载此模型的提供方扩展。请将扩展添加到 btw.json 的 "providerExtensions"（例如 {"providerExtensions": ["npm:pi-cursor-sdk"]}），然后运行 /btw:clear。`
     : message;
 }
 
@@ -615,7 +524,7 @@ function buildBtwSeedState(
   };
 }
 
-function formatToolPreview(value: unknown): string {
+export function formatToolPreview(value: unknown): string {
   if (value === undefined) {
     return "";
   }
@@ -636,7 +545,10 @@ function formatToolPreview(value: unknown): string {
     if (!preview || preview === "{}") {
       return "";
     }
-    return preview.length > 120 ? `${preview.slice(0, 117)}...` : preview;
+    // JSON doubles every real backslash; fold it back. Lossy: a real line break (kept as JSON's \n)
+    // then reads like a literal \n.
+    const text = preview.replace(/\\\\/g, "\\");
+    return text.length > 120 ? `${text.slice(0, 117)}...` : text;
   } catch {
     return "";
   }
@@ -790,7 +702,7 @@ function upsertTranscriptTextEntry(
   appendTranscriptEntry(state, { type, turnId, text, streaming } as Omit<Extract<BtwTranscriptEntry, { type: "thinking" | "assistant-text" }>, "id">);
 }
 
-function summarizeToolResult(value: unknown, maxLength = 400): { content: string; truncated: boolean } {
+function capToolResult(value: unknown): { content: string; truncated: boolean } {
   let content = "";
 
   if (value && typeof value === "object") {
@@ -833,11 +745,49 @@ function summarizeToolResult(value: unknown, maxLength = 400): { content: string
     content = "（无工具输出）";
   }
 
-  const truncated = content.length > maxLength;
-  return {
-    content: truncated ? `${content.slice(0, maxLength - 3)}...` : content,
-    truncated,
-  };
+  // Built-in tools (read, bash) cap their own output and append a note with the path
+  // to the full output; extension and MCP results arrive uncapped. Peel the note first
+  // so capping here cannot cut it off.
+  const { body, note } = splitMainSessionCapNote(content);
+  const cap = truncateHead(body, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES });
+  if (!cap.truncated) {
+    return { content, truncated: false };
+  }
+  // Worded like the main session's note, unlike the fold marker: this text is gone.
+  // A first line over the byte cap makes `truncateHead` return nothing; keep a prefix.
+  const kept = cap.firstLineExceedsLimit ? headByBytes(body, DEFAULT_MAX_BYTES) : cap.content;
+  const shownBytes = cap.firstLineExceedsLimit ? Buffer.byteLength(kept, "utf-8") : cap.outputBytes;
+  const ownNote = cap.truncatedBy === "lines"
+    ? `[显示第 1-${cap.outputLines} 行，共 ${cap.totalLines} 行]`
+    : `[已显示 ${formatSize(shownBytes)}，共 ${formatSize(cap.totalBytes)}]`;
+  return { content: note ? `${kept}\n${ownNote}\n${note}` : `${kept}\n${ownNote}`, truncated: true };
+}
+
+/** The longest prefix of `text` that fits `maxBytes` in UTF-8, cut outside an escape sequence. */
+function headByBytes(text: string, maxBytes: number): string {
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const size = Buffer.byteLength(char, "utf-8");
+    if (bytes + size > maxBytes) {
+      break;
+    }
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end).replace(/\x1b(\[[0-9;?]*)?$/u, "");
+}
+
+/** The note built-in tools append to output they truncated, plus any status line after it. */
+const MAIN_SESSION_CAP_NOTE = /\n+\[(?:Showing|Truncated:)[^\n]*\]\n*[^\n]*\n*$/u;
+
+/** Splits off that note so capping the body cannot cut it off. */
+function splitMainSessionCapNote(content: string): { body: string; note: string } {
+  const match = MAIN_SESSION_CAP_NOTE.exec(content)?.[0];
+  if (!match) {
+    return { body: content, note: "" };
+  }
+  return { body: content.slice(0, -match.length), note: match.replace(/^\n+|\n+$/gu, "") };
 }
 
 function ensureToolCallEntry(
@@ -968,7 +918,7 @@ function applyTranscriptEvent(state: BtwTranscriptState, event: AgentSessionEven
     }
     case "tool_execution_update": {
       const turnId = state.toolCalls.get(event.toolCallId)?.turnId ?? ensureTranscriptTurn(state);
-      const result = summarizeToolResult(event.partialResult);
+      const result = capToolResult(event.partialResult);
       upsertToolResultEntry(
         state,
         turnId,
@@ -983,7 +933,7 @@ function applyTranscriptEvent(state: BtwTranscriptState, event: AgentSessionEven
     }
     case "tool_execution_end": {
       const turnId = state.toolCalls.get(event.toolCallId)?.turnId ?? ensureTranscriptTurn(state);
-      const result = summarizeToolResult(event.result);
+      const result = capToolResult(event.result);
       upsertToolResultEntry(
         state,
         turnId,
@@ -1047,69 +997,183 @@ function getCompletedExchangeCount(entries: BtwTranscript): number {
   ).length;
 }
 
-function buildOverlayTranscript(
-  entries: BtwTranscript,
-  theme: ExtensionContext["ui"]["theme"],
-  markdownTheme: MarkdownTheme,
-  contentWidth: number,
-): string[] {
-  if (entries.length === 0) {
-    return [theme.fg("dim", "还没有 BTW 线程，提一个侧问即可开始。")];
+// A collapsible block owns a contiguous run of transcript rows: its badge, its
+// args, its body and its cut marker. Every one of them carries the block's ref,
+// like the whole-region `MouseRegion` upstream puts around a thinking run or a
+// tool result, so the block folds from whatever row the user aims at. Tool rows
+// carry the entry id of the call that owns the fold.
+type BtwBlockKind = "thinking" | "tool";
+type BtwBlockRef = { kind: BtwBlockKind; entryId: number };
+
+/** A transcript row, and the collapsible block it belongs to when it has one. */
+type BtwRow = { text: string; ref?: BtwBlockRef };
+
+/**
+ * Wraps `text` at `width` and returns one entry per painted row, blank lines
+ * included.
+ *
+ * `limit` bounds how many rows are produced, which is what a collapsed preview
+ * needs: only the head that can fill them is wrapped, so a whole minified-JSON
+ * result is not re-wrapped on every `message_update` delta. The head is measured in
+ * visible width, since escape sequences and combining marks paint no columns.
+ */
+function wrapRows(
+  text: string,
+  width: number,
+  limit: number = Number.POSITIVE_INFINITY,
+): { rows: string[]; hidden: boolean } {
+  // A cut head comes back closed and is never the text itself.
+  const head = limit === Number.POSITIVE_INFINITY ? text : truncateToWidth(text, limit * width, "");
+  const cut = head !== text;
+  const rows = wrapTextWithAnsi(head, width);
+  return { rows: rows.slice(0, limit), hidden: cut || rows.length > limit };
+}
+
+/**
+ * Per-block click overrides over an overlay-scoped default, for one kind of
+ * collapsible block.
+ *
+ * Both levels are named for what is on screen ("expanded"), so the two kinds
+ * differ only in their base default: thinking follows the main thread's
+ * `hideThinkingBlock`, while tool results start collapsed because the main session
+ * has no setting to follow.
+ */
+class BtwCollapseState {
+  private readonly overrides = new Map<number, boolean>();
+  // null = follow baseDefault(); set only while an overlay-wide toggle sits outside
+  // the main thread's own value, so landing back on it hands control over.
+  private defaultOverride: boolean | null = null;
+  // Memoized baseDefault() for one rebuild; see refreshDefault().
+  private baseDefaultCache: boolean | undefined;
+
+  constructor(private readonly baseDefault: () => boolean = () => false) {}
+
+  get default(): boolean {
+    return this.defaultOverride ?? (this.baseDefaultCache ??= this.baseDefault());
   }
 
-  const lines: string[] = [];
+  isExpanded(entryId: number): boolean {
+    return this.overrides.get(entryId) ?? this.default;
+  }
+
+  toggle(entryId: number): void {
+    this.overrides.set(entryId, !this.isExpanded(entryId));
+  }
+
+  /**
+   * Overlay-wide toggle: drops the per-block clicks, and lands back on
+   * `baseDefault()` when it can rather than latching the overlay.
+   */
+  toggleDefault(): void {
+    const next = !this.default;
+    const base = this.baseDefaultCache ??= this.baseDefault();
+    this.defaultOverride = next === base ? null : next;
+    this.overrides.clear();
+  }
+
+  /** Drops the memoized base default: what it reads can change between rebuilds. */
+  refreshDefault(): void {
+    this.baseDefaultCache = undefined;
+  }
+
+  reset(): void {
+    this.overrides.clear();
+    this.defaultOverride = null;
+    this.baseDefaultCache = undefined;
+  }
+}
+
+/** Last full wrap per expanded result, so a streaming rebuild re-wraps only what changed. */
+type BtwWrapCache = Map<number, { content: string; width: number; view: { rows: string[]; hidden: boolean } }>;
+
+/**
+ * Wraps an expanded result body, reusing the previous wrap when neither the
+ * content nor the width changed.
+ *
+ * An expanded body is the overlay's only unbounded wrap, and rebuilds run once per
+ * message delta, so a long result the user opened would otherwise be wrapped
+ * again on every delta; a collapsed preview is already bounded by
+ * BTW_TOOL_PREVIEW_LINES and needs no cache.
+ */
+function wrapExpandedRows(
+  cache: BtwWrapCache | undefined,
+  entryId: number,
+  content: string,
+  width: number,
+): { rows: string[]; hidden: boolean } {
+  const cached = cache?.get(entryId);
+  if (cached !== undefined && cached.content === content && cached.width === width) {
+    return cached.view;
+  }
+  const view = wrapRows(content, width);
+  cache?.set(entryId, { content, width, view });
+  return view;
+}
+
+/**
+ * What one painting of the transcript needs from the overlay: how to paint, at
+ * which width, and whether a given block is expanded right now.
+ */
+type BtwTranscriptOptions = {
+  theme: ExtensionContext["ui"]["theme"];
+  markdownTheme: MarkdownTheme;
+  contentWidth: number;
+  /** Badge plus body, or badge plus cut marker, for one block. */
+  isExpanded: (ref: BtwBlockRef) => boolean;
+  /** Main keybinding named in the tool cut marker; undefined when the action is unbound. */
+  toolExpandKey: string | undefined;
+  /** Carried across rebuilds so an expanded body is not re-wrapped per delta. */
+  wrapCache?: BtwWrapCache;
+};
+
+function buildOverlayTranscript(entries: BtwTranscript, options: BtwTranscriptOptions): BtwRow[] {
+  const { theme, markdownTheme, contentWidth, isExpanded, toolExpandKey, wrapCache } = options;
+  if (entries.length === 0) {
+    return [{ text: theme.fg("dim", "还没有 BTW 线程，提一个侧问即可开始。") }];
+  }
+
+  const rows: BtwRow[] = [];
   const userBadge = buildTranscriptBadge(theme, "你", "userMessageBg", "accent");
   const thinkingBadge = buildTranscriptBadge(theme, "思考", "toolPendingBg", "warning");
   const toolBadge = buildTranscriptBadge(theme, "工具", "toolPendingBg", "warning");
   const assistantBadge = buildTranscriptBadge(theme, "回答", "customMessageBg", "success");
   const separator = theme.fg("borderMuted", "────────────────────────────────────────");
   const blockIndent = BTW_BLOCK_INDENT;
-  const resultIndent = blockIndent;
 
   const pushBlankLine = () => {
-    if (lines.length > 0 && lines[lines.length - 1] !== "") {
-      lines.push("");
+    if (rows.length > 0 && rows[rows.length - 1].text !== "") {
+      rows.push({ text: "" });
     }
+  };
+
+  // A collapsible block is its own click target end to end, so every row it paints
+  // carries its ref. Rows *between* blocks carry none, which keeps a click on the
+  // gap from folding whichever block happens to be drawn next to it.
+  const pushRow = (text: string, ref?: BtwBlockRef): void => {
+    rows.push(ref === undefined ? { text } : { text, ref });
   };
 
   const pushInlineBlock = (
     header: string,
     text: string,
-    options: { blankBefore?: boolean; style?: (value: string) => string } = {},
+    blockOptions: { blankBefore?: boolean; style?: (value: string) => string } = {},
   ) => {
     const bodyLines = text.split("\n");
-    const style = options.style ?? ((value: string) => value);
-    if (options.blankBefore !== false) {
+    const style = blockOptions.style ?? ((value: string) => value);
+    if (blockOptions.blankBefore !== false) {
       pushBlankLine();
     }
 
     const firstLine = bodyLines.shift() ?? "";
-    lines.push(`${header}${firstLine ? ` ${style(firstLine)}` : ""}`);
+    pushRow(`${header}${firstLine ? ` ${style(firstLine)}` : ""}`);
     for (const line of bodyLines) {
-      lines.push(`${blockIndent}${style(line)}`);
-    }
-  };
-
-  const pushStackedBlock = (
-    header: string,
-    text: string,
-    options: { blankBefore?: boolean; indent?: string; style?: (value: string) => string } = {},
-  ) => {
-    const bodyLines = text.split("\n");
-    const indent = options.indent ?? blockIndent;
-    const style = options.style ?? ((value: string) => value);
-    if (options.blankBefore !== false) {
-      pushBlankLine();
-    }
-
-    lines.push(header);
-    for (const line of bodyLines) {
-      lines.push(`${indent}${style(line)}`);
+      pushRow(`${blockIndent}${style(line)}`);
     }
   };
 
   // Results are appended in completion order, so parallel calls finish out of order (#73).
-  // Render each result under its own call, matched by toolCallId, not where it was appended.
+  // Render each result under its own call, matched by toolCallId, not where it was appended:
+  // one badge row per tool, heading a block whose every row folds it.
   const callIds = new Set<string>();
   const resultsByCallId = new Map<string, Extract<BtwTranscriptEntry, { type: "tool-result" }>>();
   const endedTurnIds = new Set<number>();
@@ -1123,25 +1187,62 @@ function buildOverlayTranscript(
     }
   }
 
-  const pushToolResult = (entry: Extract<BtwTranscriptEntry, { type: "tool-result" }>) => {
-    const resultHeaderLabel = entry.isError
-      ? theme.fg("error", "↳ 错误")
-      : entry.streaming
-        ? theme.fg("warning", "↳ 生成中")
-        : theme.fg("dim", "↳ 结果");
-    const truncationLabel = entry.truncated ? theme.fg("dim", "（已截断）") : "";
-    pushStackedBlock(`${resultHeaderLabel}${truncationLabel}`, entry.content, {
-      blankBefore: false,
-      indent: resultIndent,
-      style: (line) => (entry.isError ? theme.fg("error", line) : theme.fg("dim", line)),
-    });
+  const paintToolBlock = (
+    callEntryId: number,
+    toolName: string,
+    args: string,
+    result: Extract<BtwTranscriptEntry, { type: "tool-result" }> | undefined,
+    running: boolean,
+  ): void => {
+    const expanded = isExpanded({ kind: "tool", entryId: callEntryId });
+    // Only a result can be folded away, so a call that is still running has nothing
+    // to click; upstream's result region ignores clicks until the result lands.
+    const ref: BtwBlockRef | undefined = result ? { kind: "tool", entryId: callEntryId } : undefined;
+    const toolLabel = theme.fg("warning", theme.bold(toolName));
+    const argsLabel = args ? theme.fg("dim", ` · ${args}`) : "";
+    pushBlankLine();
+    pushRow(`${toolBadge} ${toolLabel}${argsLabel}`, ref);
+    // Still writing, or a call whose turn has not ended.
+    if (result?.streaming ?? running) {
+      pushRow(theme.fg("warning", "↳ 运行中…"), ref);
+    }
+    if (!result) {
+      return;
+    }
+
+    // No header row unless the body needs a word: a failure, a capped result, or both.
+    const colour = result.isError ? "error" : result.streaming ? "warning" : "dim";
+    const words = [result.isError && "错误", result.truncated && "已截断"].filter(Boolean).join(" · ");
+    if (words) {
+      pushRow(theme.fg(colour, `↳ ${words}`), ref);
+    }
+
+    // Rows are wrapped to contentWidth and then indented, so every continuation
+    // row keeps the indent: the preview cut lands on a wrapped row (one long line
+    // stays inside the budget, as upstream pi fixed) and the expanded body never
+    // relies on wrapTranscript, which wraps at innerWidth without re-indenting.
+    const view = expanded
+      ? wrapExpandedRows(wrapCache, result.id, result.content, contentWidth)
+      : wrapRows(result.content, contentWidth, BTW_TOOL_PREVIEW_LINES);
+    const paintRow = (row: string) => `${blockIndent}${theme.fg(colour, row)}`;
+
+    for (const row of view.rows) {
+      pushRow(paintRow(row), ref);
+    }
+    if (view.hidden) {
+      // Same marker the main session prints, minus the row count: an exact number
+      // would mean wrapping the whole result on every rebuild. With no key bound,
+      // the bare `...` still says rows follow.
+      const hint = toolExpandKey ? `...（按 ${toolExpandKey} 展开）` : "...";
+      pushRow(`${blockIndent}${theme.fg("dim", hint)}`, ref);
+    }
   };
 
   for (const entry of entries) {
     if (entry.type === "turn-boundary") {
-      if (entry.phase === "start" && lines.length > 0) {
+      if (entry.phase === "start" && rows.length > 0) {
         pushBlankLine();
-        lines.push(separator);
+        pushRow(separator);
       }
       continue;
     }
@@ -1152,38 +1253,41 @@ function buildOverlayTranscript(
     }
 
     if (entry.type === "thinking") {
-      const thinkingHeader = entry.streaming ? `${thinkingBadge} ${theme.fg("warning", "▍")}` : thinkingBadge;
-      const markdownLines = new Markdown(entry.text, 0, 0, markdownTheme, {
-        color: (text: string) => theme.fg("warning", text),
-        italic: true,
-      })
-        .render(Math.max(1, contentWidth))
-        .map((line) => line.replace(/\s+$/u, ""));
+      const ref: BtwBlockRef = { kind: "thinking", entryId: entry.id };
+      const expanded = isExpanded(ref);
+      const streamingCursor = entry.streaming ? ` ${theme.fg("warning", "▍")}` : "";
+      // Same mark the main session puts on a hidden thinking run: one `...` after the
+      // badge instead of an arrow, so a fold reads the same in both places.
+      const foldMark = expanded ? "" : ` ${theme.fg("dim", "...")}`;
       pushBlankLine();
-      lines.push(thinkingHeader);
-      for (const line of markdownLines) {
-        lines.push(line ? `${blockIndent}${line}` : "");
+      pushRow(`${thinkingBadge}${foldMark}${streamingCursor}`, ref);
+      if (expanded) {
+        const markdownLines = new Markdown(entry.text, 0, 0, markdownTheme, {
+          color: (text: string) => theme.fg("warning", text),
+          italic: true,
+        })
+          .render(Math.max(1, contentWidth))
+          .map((line) => line.replace(/\s+$/u, ""));
+        for (const line of markdownLines) {
+          pushRow(line ? `${blockIndent}${line}` : "", ref);
+        }
       }
       continue;
     }
 
     if (entry.type === "tool-call") {
-      const toolLabel = theme.fg("warning", theme.bold(entry.toolName));
-      const argsLabel = entry.args ? theme.fg("dim", ` · ${entry.args}`) : "";
-      pushInlineBlock(toolBadge, `${toolLabel}${argsLabel}`);
       const result = resultsByCallId.get(entry.toolCallId);
-      if (result) {
-        pushToolResult(result);
-      } else if (!endedTurnIds.has(entry.turnId)) {
-        lines.push(theme.fg("warning", "↳ 运行中…"));
-      }
+      paintToolBlock(entry.id, entry.toolName, entry.args, result, !endedTurnIds.has(entry.turnId));
       continue;
     }
 
     if (entry.type === "tool-result") {
-      // Already rendered under its call; only a result with no call entry renders here.
+      // Already painted under its own call. A result whose call entry is gone -
+      // which no event sequence produces today, since every result arrives through
+      // a call - still takes the badge slot rather than disappearing from the
+      // transcript; defensive, and cheap to keep.
       if (!callIds.has(entry.toolCallId)) {
-        pushToolResult(entry);
+        paintToolBlock(entry.id, entry.toolName, "", entry, false);
       }
       continue;
     }
@@ -1194,14 +1298,14 @@ function buildOverlayTranscript(
         .render(Math.max(1, contentWidth))
         .map((line) => line.replace(/\s+$/u, ""));
       pushBlankLine();
-      lines.push(assistantHeader);
+      pushRow(assistantHeader);
       for (const line of markdownLines) {
-        lines.push(line ? `${blockIndent}${line}` : "");
+        pushRow(line ? `${blockIndent}${line}` : "");
       }
     }
   }
 
-  return lines;
+  return rows;
 }
 
 function getLastAssistantMessage(session: AgentSession): AssistantMessage | null {
@@ -1221,7 +1325,7 @@ type BtwHandoffExchange = {
 };
 
 function buildBtwMessageContent(question: string, answer: string): string {
-  return `**Question**\n\n${question}\n\n**Answer**\n\n${answer}`;
+  return `**问题**\n\n${question}\n\n**回答**\n\n${answer}`;
 }
 
 function formatThread(thread: BtwHandoffExchange[]): string {
@@ -1334,8 +1438,64 @@ function notify(ctx: ExtensionContext | ExtensionCommandContext, message: string
 
 /** Fixed overlay rows outside the transcript viewport (must match render() structure). */
 const BTW_OVERLAY_CHROME_LINES = 9;
+const BTW_MIN_TRANSCRIPT_ROWS = 1;
+const BTW_FRAME_ROWS = BTW_OVERLAY_CHROME_LINES + BTW_MIN_TRANSCRIPT_ROWS;
+/** Pi's top margin above an overlay, and the rows `full` height leaves free. */
+const BTW_TOP_MARGIN_ROWS = 1;
+/**
+ * Height presets: `percent` of the terminal, no shorter than `floor`, no taller than `max`
+ * when set, keeping `reservedRows` free for the main session (the top margin included).
+ */
+const BTW_HEIGHT_PRESETS: Record<
+  BtwOverlayLayoutMode,
+  { percent: number; floor: number; max?: number; reservedRows: number }
+> = {
+  // The second reserved row keeps one row of the main session visible under the dialog.
+  // 32 rows is the old cap, kept so the default window height does not change on tall terminals.
+  window: { percent: 78, floor: 18, max: 32, reservedRows: BTW_TOP_MARGIN_ROWS + 1 },
+  // 100% of the terminal always exceeds the ceiling (rows - top margin), so on terminals that
+  // can hold the frame `percent` and `floor` never bind: `full` is simply the ceiling. Below
+  // that, `floor` keeps the dialog at the frame minimum.
+  full: { percent: 100, floor: BTW_FRAME_ROWS, reservedRows: BTW_TOP_MARGIN_ROWS },
+};
+
+/** Rows a dialog of `dialogHeight` can give the completion menu while keeping a transcript row. */
+function getBtwMenuRowBudget(dialogHeight: number): number {
+  return Math.max(0, dialogHeight - BTW_OVERLAY_CHROME_LINES - BTW_MIN_TRANSCRIPT_ROWS);
+}
+
+/** Rows the dialog occupies for `mode`; below BTW_FRAME_ROWS the terminal cannot hold the frame. */
+export function getBtwDialogRows(mode: BtwOverlayLayoutMode, terminalRows?: number): number {
+  const rows = typeof terminalRows === "number" && Number.isFinite(terminalRows) && terminalRows > 0
+    ? Math.floor(terminalRows) : 30;
+  const preset = BTW_HEIGHT_PRESETS[mode];
+  const ceiling = Math.max(BTW_FRAME_ROWS, rows - preset.reservedRows);
+  const limit = preset.max === undefined ? ceiling : Math.min(ceiling, preset.max);
+  const requested = Math.floor((rows * preset.percent) / 100);
+  return Math.min(limit, Math.max(Math.min(preset.floor, limit), requested));
+}
+
 /** Indent applied to transcript block bodies. */
 const BTW_BLOCK_INDENT = "    ";
+// Collapsed tool results preview this many wrapped rows, for every tool. Upstream
+// pi previews 5 lines for tools that bring their own renderer (BASH_PREVIEW_LINES
+// in core/tools/renderers/bash.js, passed as maxVisualLines); its 10-line default
+// is only the fallback for renderer-less tools (FALLBACK_PREVIEW_LINES in
+// modes/interactive/components/tool-execution.js). The overlay viewport is also
+// about half the main session's height, so the renderer number is the match, and
+// one budget for every tool keeps one thing the overlay does not make the user
+// reason about.
+const BTW_TOOL_PREVIEW_LINES = 5;
+
+/**
+ * The overlay's fold keybindings: the actions the main session already binds, one
+ * per kind of collapsible block. Unknown actions match nothing, so a Pi that lacks
+ * one (app.tools.expand predates this overlay code) just leaves that fold to clicks.
+ */
+const BTW_COLLAPSE_KEYS: ReadonlyArray<readonly [Keybinding, BtwBlockKind]> = [
+  ["app.thinking.toggle", "thinking"],
+  ["app.tools.expand", "tool"],
+];
 
 function getOverlayTitle(mode: BtwThreadMode): string {
   if (mode === "tangent") {
@@ -1359,28 +1519,43 @@ function buildTranscriptBadge(
 export class BtwOverlayComponent extends Container implements Focusable {
   private readonly input: Input;
   private readonly handleRawInput: (data: string) => void;
-  private readonly transcript: Container;
-  private readonly statusText: Text;
-  private readonly modeText: Text;
-  private readonly summaryText: Text;
-  private readonly hintsText: Text;
   private readonly readTranscriptEntries: () => BtwTranscript;
   private readonly getStatus: () => string | null;
   private readonly getMode: () => BtwThreadMode;
-  private readonly getWidthMode: () => BtwOverlayWidthMode;
+  private readonly getWidthMode: () => BtwOverlayLayoutMode;
+  private readonly getHeightMode: () => BtwOverlayLayoutMode;
   private readonly getWorkspaceLabel: () => string;
+  private readonly getHideThinkingBlock: () => boolean;
   private readonly onSubmitCallback: (value: string) => void;
   private readonly onDismissCallback: () => void;
   private readonly onUnfocusCallback: () => void;
   private readonly onToggleWidthCallback: () => void;
+  private readonly onToggleHeightCallback: () => void;
   private readonly tui: TUI;
   private readonly theme: ExtensionContext["ui"]["theme"];
   private readonly markdownTheme: MarkdownTheme;
   private readonly managesMouseReporting: boolean;
-  private transcriptLines: string[] = [];
+  /** The painted transcript: one entry per row, refs included. */
+  private transcriptRows: BtwRow[] = [];
   private transcriptScrollOffset = 0;
+  // 记录当前视口底部；只有用户向下滚到这里才重新尾随。
+  private transcriptMaxScroll: number | null = null;
   private transcriptViewportHeight = 8;
   private contentWidth = 66;
+  // Per-block click overrides over an overlay-scoped default, one state per kind of
+  // collapsible block: thinking follows the main thread's hideThinkingBlock, tool
+  // results start collapsed because the main session has no setting to follow.
+  private readonly collapse: Record<BtwBlockKind, BtwCollapseState> = {
+    thinking: new BtwCollapseState(() => !this.getHideThinkingBlock()),
+    tool: new BtwCollapseState(),
+  };
+  /** Expanded result bodies, reused across rebuilds; see wrapExpandedRows(). */
+  private readonly wrapCache: BtwWrapCache = new Map();
+  // Frame row -> block ref, snapshotted with each rendered frame, so a click
+  // toggles the block the user actually sees even if a refresh() or a scroll
+  // already changed what the next frame will show.
+  private renderedClickableRows = new Map<number, BtwBlockRef>();
+  private lastTranscriptRef: BtwTranscript | null = null;
   private followTranscript = true;
   private _focused = false;
   private modeTextValue = "";
@@ -1388,6 +1563,8 @@ export class BtwOverlayComponent extends Container implements Focusable {
   private statusTextValue = "";
   private hintsTextValue = "";
   private readonly keybindings: KeybindingsManager;
+  /** Resolved once: the tool cut marker names it, and bindings cannot change while open. */
+  private readonly toolExpandKey: string | undefined;
   private completionQuery = "";
   private completionDismissedFor: string | null = null;
   private completionItems: typeof BTW_COMMANDS[number][] = [];
@@ -1410,17 +1587,29 @@ export class BtwOverlayComponent extends Container implements Focusable {
     readTranscriptEntries: () => BtwTranscript,
     getStatus: () => string | null,
     getMode: () => BtwThreadMode,
-    getWidthMode: () => BtwOverlayWidthMode,
+    getWidthMode: () => BtwOverlayLayoutMode,
     onSubmit: (value: string) => void,
     onDismiss: () => void,
     onUnfocus: () => void,
     onToggleWidth: () => void,
     getWorkspaceLabel: () => string = () => "本地",
+    getHideThinkingBlock: () => boolean = () => false,
+    getHeightMode: () => BtwOverlayLayoutMode = () => "window",
+    onToggleHeight: () => void = () => {},
   ) {
     super();
     this.tui = tui;
     this.theme = theme;
     this.keybindings = keybindings;
+    // 输入处理会先拦截这些 BTW 快捷键，不能把它们写进工具展开提示。
+    const occupiedToolKeys = new Set([
+      ...BTW_SHORTCUT_TOGGLES.flatMap(({ action }) => BTW_SHORTCUT_BINDINGS[action]),
+      ...BTW_COLLAPSE_KEYS
+        .filter(([action]) => action !== "app.tools.expand")
+        .flatMap(([action]) => keybindings.getKeys(action)),
+    ].map(canonicalShortcutKey));
+    this.toolExpandKey = keybindings.getKeys("app.tools.expand")
+      .find((key) => !occupiedToolKeys.has(canonicalShortcutKey(key)));
     this.markdownTheme = getMarkdownTheme();
     // Fullscreen Pi owns mouse reporting for the entire terminal session. In
     // regular mode BTW manages it while the overlay exists.
@@ -1429,16 +1618,14 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.getStatus = getStatus;
     this.getMode = getMode;
     this.getWidthMode = getWidthMode;
+    this.getHeightMode = getHeightMode;
     this.getWorkspaceLabel = getWorkspaceLabel;
+    this.getHideThinkingBlock = getHideThinkingBlock;
     this.onSubmitCallback = onSubmit;
     this.onDismissCallback = onDismiss;
     this.onUnfocusCallback = onUnfocus;
     this.onToggleWidthCallback = onToggleWidth;
-
-    this.modeText = new Text("", 1, 0);
-    this.summaryText = new Text("", 1, 0);
-    this.transcript = new Container();
-    this.statusText = new Text("", 1, 0);
+    this.onToggleHeightCallback = onToggleHeight;
 
     this.input = new Input();
     this.input.onSubmit = (value) => {
@@ -1448,8 +1635,6 @@ export class BtwOverlayComponent extends Container implements Focusable {
     this.input.onEscape = () => {
       this.onDismissCallback();
     };
-
-    this.hintsText = new Text("", 1, 0);
 
     if (this.managesMouseReporting) {
       this.tui.terminal?.write?.("\x1b[?1000h\x1b[?1006h");
@@ -1495,8 +1680,12 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
   private handleCompletionInput(data: string): boolean {
     this.updateCompletions();
+    // Gate on the matches, not the menu rows: a dialog too short to paint the menu still completes.
     if (!this.completionItems.length || this.keybindings.matches(data, "app.clear")) return false;
     if (matchesKey(data, Key.up) || matchesKey(data, Key.down)) {
+      // With no visible menu row, arrows scroll the transcript instead of steering an unseen
+      // highlight that Tab/Enter would still complete.
+      if (getBtwMenuRowBudget(this.getDialogHeight()) === 0) return false;
       const delta = matchesKey(data, Key.up) ? -1 : 1;
       this.completionIndex = (this.completionIndex + delta + this.completionItems.length) % this.completionItems.length;
     } else if (matchesKey(data, Key.tab) || (matchesKey(data, Key.enter)
@@ -1512,10 +1701,18 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return true;
   }
 
-  private completionRows(): string[] {
+  /** Visible menu rows for the remaining budget; empty when no row fits or nothing matches. */
+  private completionMenuRows(menuBudget: number): string[] {
     this.updateCompletions();
-    const start = Math.max(0, this.completionIndex - 4);
-    return this.completionItems.slice(start, start + 5).map((command, index) => {
+    const count = Math.min(5, menuBudget, this.completionItems.length);
+    if (count === 0) {
+      return [];
+    }
+    const start = Math.min(
+      Math.max(0, this.completionIndex - (count - 1)),
+      Math.max(0, this.completionItems.length - count),
+    );
+    return this.completionItems.slice(start, start + count).map((command, index) => {
       const selected = start + index === this.completionIndex;
       return this.theme.fg(selected ? "accent" : "dim",
         `${selected ? "→" : " "} /${command.name}  ${command.description}`);
@@ -1554,28 +1751,39 @@ export class BtwOverlayComponent extends Container implements Focusable {
     return this.theme.fg("border", `${left}${"─".repeat(innerWidth)}${right}`);
   }
 
-  private wrapTranscript(innerWidth: number): string[] {
-    const wrapped: string[] = [];
-    for (const line of this.transcriptLines) {
-      if (!line) {
-        wrapped.push("");
-        continue;
+  /** Wraps transcript rows for the frame and maps each wrapped row back to its block. */
+  private wrapTranscript(innerWidth: number): { rows: string[]; refs: Map<number, BtwBlockRef> } {
+    const rows: string[] = [];
+    const refs = new Map<number, BtwBlockRef>();
+    for (const row of this.transcriptRows) {
+      // Block bodies arrive pre-wrapped at contentWidth, but a narrow frame can still
+      // need a wrap; blank rows stay one row, so a gap is never a click target.
+      for (const chunk of row.text ? wrapTextWithAnsi(row.text, Math.max(1, innerWidth)) : [""]) {
+        rows.push(chunk);
+        if (row.ref !== undefined) {
+          refs.set(rows.length - 1, row.ref);
+        }
       }
-      wrapped.push(...wrapTextWithAnsi(line, Math.max(1, innerWidth)));
     }
-    return wrapped;
+    return { rows, refs };
   }
 
   private getDialogHeight(): number {
-    const terminalRows = process.stdout.rows ?? 30;
-    return Math.max(18, Math.min(32, Math.floor(terminalRows * 0.78)));
+    // Pi slices the render to a maxHeight it resolves from the same terminal, so read its rows.
+    return getBtwDialogRows(this.getHeightMode(), this.tui.terminal?.rows ?? process.stdout.rows);
   }
 
   private scrollTranscript(delta: number): void {
+    this.transcriptScrollOffset = Math.max(0, this.transcriptScrollOffset + delta);
     if (delta < 0) {
       this.followTranscript = false;
+    } else if (
+      delta > 0 &&
+      this.transcriptMaxScroll !== null &&
+      this.transcriptScrollOffset >= this.transcriptMaxScroll
+    ) {
+      this.followTranscript = true;
     }
-    this.transcriptScrollOffset = Math.max(0, this.transcriptScrollOffset + delta);
     this.tui.requestRender();
   }
 
@@ -1588,10 +1796,23 @@ export class BtwOverlayComponent extends Container implements Focusable {
   // Fullscreen Pi dispatches normalized mouse input before handleInput.
   // Container handlers also return the target and coordinate transform.
   override handleMouse(event: TuiMouseEvent): ReturnType<Container["handleMouse"]> {
-    if (event.type !== "wheel") return undefined;
-    if (event.wheelDelta) this.scrollTranscript(event.wheelDelta);
-    // Consume even at a scroll boundary, otherwise Pi scrolls the transcript
-    // underneath the overlay. Wheel input must not change keyboard focus.
+    if (event.type === "wheel") {
+      if (event.wheelDelta) this.scrollTranscript(event.wheelDelta);
+      // Consume even at a scroll boundary, otherwise Pi scrolls the transcript
+      // underneath the overlay. Wheel input must not change keyboard focus.
+      return this.handledMouse(event);
+    }
+    // Released clicks land here (presses fall through to text selection) and only
+    // a single one toggles: the second click of a double click is Pi's word
+    // selection and must not toggle the block back.
+    if (event.type === "click" && event.button === "left" && (event.clickCount ?? 1) === 1
+      && this.toggleClickableRowAt(event.y)) {
+      return this.handledMouse(event);
+    }
+    return undefined;
+  }
+
+  private handledMouse(event: TuiMouseEvent): NonNullable<ReturnType<Container["handleMouse"]>> {
     return {
       handled: true,
       target: {
@@ -1602,6 +1823,17 @@ export class BtwOverlayComponent extends Container implements Focusable {
         height: event.height,
       },
     };
+  }
+
+  /** Toggles the block this frame row belongs to; false for a row outside any block. */
+  private toggleClickableRowAt(frameRow: number): boolean {
+    const ref = this.renderedClickableRows.get(frameRow);
+    if (ref === undefined) {
+      return false;
+    }
+    this.collapse[ref.kind].toggle(ref.entryId);
+    this.refresh();
+    return true;
   }
 
   private getMouseScrollDelta(data: string): number | null {
@@ -1619,13 +1851,28 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   handleInput(data: string): void {
-    if (matchesBtwFocusShortcut(data)) {
+    if (matchesBtwShortcut(data, "focus")) {
       this.onUnfocusCallback();
       return;
     }
 
-    if (matchesBtwWidthToggle(data)) {
+    if (matchesBtwShortcut(data, "width")) {
       this.onToggleWidthCallback();
+      return;
+    }
+
+    if (matchesBtwShortcut(data, "height")) {
+      this.onToggleHeightCallback();
+      return;
+    }
+
+    // Overlay-scoped folds, on the same action ids the main session binds (ctrl+t
+    // for thinking, ctrl+o for tool output): each toggles one kind of block here,
+    // decoupled from follow.
+    const fold = BTW_COLLAPSE_KEYS.find(([action]) => this.keybindings.matches(data, action));
+    if (fold !== undefined) {
+      this.collapse[fold[1]].toggleDefault();
+      this.refresh();
       return;
     }
 
@@ -1680,24 +1927,24 @@ export class BtwOverlayComponent extends Container implements Focusable {
       this.contentWidth = contentWidth;
       this.rebuildTranscriptLines();
     }
-    const transcriptLines = this.wrapTranscript(innerWidth);
+    const { rows: wrappedRows, refs } = this.wrapTranscript(innerWidth);
     const dialogHeight = this.getDialogHeight();
-    const chromeHeight = BTW_OVERLAY_CHROME_LINES;
-    const completionRows = this.completionRows();
-    const transcriptHeight = Math.max(1, dialogHeight - chromeHeight - completionRows.length);
+    const menuRows = this.completionMenuRows(getBtwMenuRowBudget(dialogHeight));
+    // The menu budget already leaves a transcript row; the clamp is an invariant fallback,
+    // not the normal path.
+    const transcriptHeight = Math.max(
+      BTW_MIN_TRANSCRIPT_ROWS,
+      dialogHeight - BTW_OVERLAY_CHROME_LINES - menuRows.length,
+    );
     this.transcriptViewportHeight = transcriptHeight;
 
-    const maxScroll = Math.max(0, transcriptLines.length - transcriptHeight);
+    const maxScroll = Math.max(0, wrappedRows.length - transcriptHeight);
+    this.transcriptMaxScroll = maxScroll;
     if (this.followTranscript) {
       this.transcriptScrollOffset = maxScroll;
-    } else {
-      this.transcriptScrollOffset = Math.max(0, Math.min(this.transcriptScrollOffset, maxScroll));
-      if (this.transcriptScrollOffset >= maxScroll) {
-        this.followTranscript = true;
-      }
     }
 
-    const visibleTranscript = transcriptLines.slice(
+    const visibleTranscript = wrappedRows.slice(
       this.transcriptScrollOffset,
       this.transcriptScrollOffset + transcriptHeight,
     );
@@ -1718,6 +1965,20 @@ export class BtwOverlayComponent extends Container implements Focusable {
     lines.push(this.frameLine(this.theme.fg("dim", summary), innerWidth));
     lines.push(this.ruleLine(innerWidth));
 
+    // Click hit-test snapshot: the rows of the blocks the frame actually paints,
+    // keyed by the frame row they draw on. Keyed off the real layout rather
+    // than live state, so a click still resolves to what is on screen after
+    // refresh() or scrollTranscript() already changed what the next frame will show.
+    const transcriptTop = lines.length;
+    const renderedClickableRows = new Map<number, BtwBlockRef>();
+    for (const [wrappedRow, ref] of refs) {
+      const frameRow = transcriptTop + wrappedRow - this.transcriptScrollOffset;
+      if (frameRow >= transcriptTop && frameRow < transcriptTop + transcriptHeight) {
+        renderedClickableRows.set(frameRow, ref);
+      }
+    }
+    this.renderedClickableRows = renderedClickableRows;
+
     for (const line of visibleTranscript) {
       lines.push(this.frameLine(line, innerWidth));
     }
@@ -1727,7 +1988,7 @@ export class BtwOverlayComponent extends Container implements Focusable {
 
     lines.push(this.ruleLine(innerWidth));
     lines.push(this.frameLine(this.theme.fg("warning", this.statusTextValue.trim()), innerWidth));
-    for (const row of completionRows) lines.push(this.frameLine(row, innerWidth));
+    for (const row of menuRows) lines.push(this.frameLine(row, innerWidth));
     lines.push(this.inputFrameLine(dialogWidth));
     lines.push(this.frameLine(this.theme.fg("dim", this.hintsTextValue.trim()), innerWidth));
     lines.push(this.borderLine(innerWidth, "bottom"));
@@ -1753,36 +2014,73 @@ export class BtwOverlayComponent extends Container implements Focusable {
   }
 
   private rebuildTranscriptLines(): void {
-    this.transcriptLines = buildOverlayTranscript(
-      this.readTranscriptEntries(),
-      this.theme,
-      this.markdownTheme,
-      this.contentWidth,
-    );
+    const entries = this.readTranscriptEntries();
+    // btw:clear / btw:new / restoreThread swap the entries array and restart ids, so
+    // per-entry state and the hit-test snapshot must not carry onto a recycled id.
+    if (this.lastTranscriptRef !== null && this.lastTranscriptRef !== entries) {
+      this.resetFoldState();
+    }
+    this.lastTranscriptRef = entries;
+
+    // The main thread's setting is read at most once per rebuild, and only when a
+    // block without a click override asks for it: getSettings() deep-copies, and a
+    // streaming rebuild runs once per frame.
+    for (const state of Object.values(this.collapse)) {
+      state.refreshDefault();
+    }
+
+    this.transcriptRows = buildOverlayTranscript(entries, {
+      theme: this.theme,
+      markdownTheme: this.markdownTheme,
+      contentWidth: this.contentWidth,
+      // Per-block click override, then the overlay-wide toggle, then the default.
+      isExpanded: (ref) => this.collapse[ref.kind].isExpanded(ref.entryId),
+      toolExpandKey: this.toolExpandKey,
+      wrapCache: this.wrapCache,
+    });
+  }
+
+  /** Drops the fold state a recycled entry id would otherwise inherit. */
+  private resetFoldState(): void {
+    for (const state of Object.values(this.collapse)) {
+      state.reset();
+    }
+    this.wrapCache.clear();
+    this.renderedClickableRows = new Map();
   }
 
   refresh(): void {
     this.modeTextValue = `${getOverlayTitle(this.getMode())} · ${this.getWorkspaceLabel()} · 隐藏线程已保留`;
-    this.modeText.setText(this.modeTextValue);
     const entries = this.readTranscriptEntries();
     const exchanges = getCompletedExchangeCount(entries);
     const active = hasStreamingTranscriptEntry(entries) ? " · 生成中" : " · 空闲";
     this.summaryTextValue = `${exchanges} 轮对话${active}`;
-    this.summaryText.setText(this.summaryTextValue);
 
     this.rebuildTranscriptLines();
-    this.transcript.clear();
-    for (const line of this.transcriptLines) {
-      this.transcript.addChild(new Text(line, 1, 0));
-    }
 
     const status = this.getStatus() ?? "就绪。Enter 提交；Esc 关闭但保留线程。";
     this.statusTextValue = status;
-    this.statusText.setText(this.statusTextValue);
-    this.hintsTextValue = `↑↓ 选择/滚动 · Tab 补全 · Enter 提交 · ${BTW_FOCUS_SHORTCUTS_LABEL} 聚焦 · Alt+f 宽度 · Esc`;
-    this.hintsText.setText(this.hintsTextValue);
+    this.hintsTextValue = buildBtwShortcutHint(BTW_SHORTCUT_BINDINGS);
     this.tui.requestRender();
   }
+}
+
+/**
+ * Whether the main thread hides thinking blocks.
+ *
+ * `ExtensionAPI.getSettings` and `Settings.hideThinkingBlock` only exist from pi
+ * 0.99.0, while this package supports pi >= 0.85.1, where neither is declared nor
+ * present - a direct call is a typecheck error at the minimum supported version
+ * and a TypeError at runtime. Read it structurally, and treat settings this Pi
+ * cannot give us as "not hidden": thinking stays visible, which is what the
+ * overlay did before it followed the main thread's setting.
+ */
+function readMainHideThinkingBlock(pi: ExtensionAPI): boolean {
+  const settings = pi as { getSettings?: () => { hideThinkingBlock?: boolean } };
+  if (typeof settings.getSettings !== "function") {
+    return false;
+  }
+  return settings.getSettings().hideThinkingBlock === true;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -1793,7 +2091,8 @@ export default function (pi: ExtensionAPI) {
   let transcriptState = createEmptyTranscriptState();
   let overlayStatus: string | null = null;
   let overlayDraft = "";
-  let overlayWidthMode: BtwOverlayWidthMode = "window";
+  let overlayWidthMode: BtwOverlayLayoutMode = "window";
+  let overlayHeightMode: BtwOverlayLayoutMode = "window";
   let overlayRuntime: OverlayRuntime | null = null;
   let lastUiContext: ExtensionContext | ExtensionCommandContext | null = null;
   let activeBtwSession: BtwSessionRuntime | null = null;
@@ -1860,21 +2159,28 @@ export default function (pi: ExtensionAPI) {
   function getOverlayOptions(): OverlayOptions {
     const base: OverlayOptions = {
       minWidth: 72,
-      maxHeight: "78%",
+      // Ceiling only: getBtwDialogRows keeps the dialog under it, so a shrink does not slice the
+      // bottom rule on any terminal tall enough for the frame (11+ rows); shorter ones still clip.
+      maxHeight: "100%",
       anchor: "top-center",
       nonCapturing: true,
     };
+    const margin = { top: BTW_TOP_MARGIN_ROWS };
     if (overlayWidthMode === "full") {
-      // Edge-to-edge so a terminal Shift+drag selection captures only the
-      // dialog's own text — nothing from the main screen sits beside it.
-      return { ...base, width: "100%", margin: { top: 1 } };
+      // Edge-to-edge so a Shift+drag selection captures only the dialog's own text.
+      return { ...base, width: "100%", margin };
     }
-    // Framed "window" look: narrower, inset from the terminal edges.
-    return { ...base, width: "78%", margin: { top: 1, left: 2, right: 2 } };
+    return { ...base, width: "78%", margin: { ...margin, left: 2, right: 2 } };
+  }
+
+  /** ` <key> <text>` for a toggle status line; blank when that toggle has no key left. */
+  function shortcutHint(action: BtwShortcutAction, text: string): string {
+    const hint = getBtwShortcutToggleHint(action, text, BTW_SHORTCUT_BINDINGS);
+    return hint ? ` ${hint}` : "";
   }
 
   async function toggleOverlayWidth(ctx: ExtensionContext | ExtensionCommandContext): Promise<void> {
-    overlayWidthMode = overlayWidthMode === "window" ? "full" : "window";
+    overlayWidthMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayWidthMode);
 
     // overlayOptions is resolved once at showOverlay time, so a width change
     // requires tearing down and re-opening the overlay. The close path persists
@@ -1886,10 +2192,23 @@ export default function (pi: ExtensionAPI) {
       overlayRuntime?.handle?.unfocus();
       overlayRuntime?.refresh?.();
     }
+    // Blank when the width toggle has no key left: never name a key that cannot fire.
+    const restoreHint = shortcutHint("width", "恢复窗口宽度。");
+    const expandHint = shortcutHint("width", "切换到满宽，方便选中弹窗内容。");
     setOverlayStatus(
       overlayWidthMode === "full"
-        ? "满宽模式。Shift+拖选只选中弹窗内容，Alt+f 恢复窗口。"
-        : "窗口模式。Alt+f 切换满宽，方便干净复制。",
+        ? `满宽模式。Shift+拖选只选中弹窗内容。${restoreHint}`
+        : `窗口模式。${expandHint}`,
+      ctx,
+    );
+  }
+
+  function toggleOverlayHeight(ctx: ExtensionContext | ExtensionCommandContext): void {
+    overlayHeightMode = nextBtwPreset(BTW_LAYOUT_MODE_CYCLE, overlayHeightMode);
+    setOverlayStatus(
+      overlayHeightMode === "full"
+        ? `满高模式。${shortcutHint("height", "恢复窗口高度。")}`
+        : `窗口高度。${shortcutHint("height", "切换到满高。")}`,
       ctx,
     );
   }
@@ -1929,6 +2248,12 @@ export default function (pi: ExtensionAPI) {
     }
 
     applyTranscriptEvent(transcriptState, event);
+
+    // The only event a streaming tool sends before it ends.
+    if (event.type === "tool_execution_update") {
+      syncUi(ctx);
+      return;
+    }
 
     if (event.type === "tool_execution_start") {
       setOverlayStatus(`⏳ 正在运行工具：${event.toolName}`, ctx);
@@ -2067,10 +2392,10 @@ export default function (pi: ExtensionAPI) {
       }
 
       const fallbackReason = ctx.model
-        ? `Configured BTW model ${formatModelRef(btwModelOverride)} has no credentials. Falling back to main model ${formatModelRef(
+        ? `配置的 BTW 模型 ${formatModelRef(btwModelOverride)} 没有凭据，已回退到主会话模型 ${formatModelRef(
             ctx.model,
-          )}.`
-        : `Configured BTW model ${formatModelRef(btwModelOverride)} 没有凭据，且没有可用的主会话模型。`;
+          )}。`
+        : `配置的 BTW 模型 ${formatModelRef(btwModelOverride)} 没有凭据，且没有可用的主会话模型。`;
       if (notifyOnFallback) {
         notify(ctx, fallbackReason, "warning");
       }
@@ -2216,7 +2541,11 @@ export default function (pi: ExtensionAPI) {
 
     // The session manager is the source of provider context. Seed it before
     // creating the AgentSession so its initial context includes these messages.
-    for (const message of seedMessages) {
+    // The seed holds the main session's own message objects. Child extensions make no
+    // read-only promise (session_before_compact hands them these messages in place), so
+    // they get copies; without them the child runs only Pi's built-ins, which keep
+    // messages read-only, and the seed can skip the copy.
+    for (const message of extensionResources ? structuredClone(seedMessages) : seedMessages) {
       sessionManager.appendMessage(message);
     }
 
@@ -2398,6 +2727,9 @@ export default function (pi: ExtensionAPI) {
               void toggleOverlayWidth(ctx);
             },
             () => activeBtwSession?.workspace?.label ?? "本地",
+            () => readMainHideThinkingBlock(pi),
+            () => overlayHeightMode,
+            () => toggleOverlayHeight(ctx),
           );
 
           overlay.focused = runtime.handle?.isFocused() ?? true;
@@ -2549,7 +2881,7 @@ export default function (pi: ExtensionAPI) {
       try {
         await copyToClipboard(text);
         const message = copyAll
-          ? `Copied the BTW thread (${thread.length} exchange${thread.length === 1 ? "" : "s"}) to the clipboard.`
+          ? `已复制 BTW 线程到剪贴板（${thread.length} 轮对话）。`
           : "已复制最近一条 BTW 回复到剪贴板。";
         setOverlayStatus(message, ctx);
         notify(ctx, message, "info");
@@ -2592,7 +2924,7 @@ export default function (pi: ExtensionAPI) {
 
         const compaction = sessionRuntime.session.compact(trimmedArgs || undefined);
         // Publish the in-flight compaction before awaiting it so a turn submitted now
-        // queues behind it instead of hitting pi's "压缩进行中" rejection.
+        // queues behind it instead of hitting pi's "compaction in progress" rejection.
         sessionRuntime.compactionPromise = compaction.then(
           () => {},
           () => {},
@@ -2694,7 +3026,7 @@ export default function (pi: ExtensionAPI) {
         const count = thread.length;
         await resetThread(ctx);
         dismissOverlay();
-        notify(ctx, `Injected BTW thread (${count} exchange${count === 1 ? "" : "s"}).`, "info");
+        notify(ctx, `已将 BTW 线程注入主会话（${count} 轮对话）。`, "info");
       } catch (error) {
         setOverlayStatus("注入失败，线程已保留，可重试或改用总结。", ctx);
         notify(ctx, error instanceof Error ? error.message : String(error), "error");
@@ -2724,7 +3056,7 @@ export default function (pi: ExtensionAPI) {
         const count = thread.length;
         await resetThread(ctx);
         dismissOverlay();
-        notify(ctx, `Injected BTW summary (${count} exchange${count === 1 ? "" : "s"}).`, "info");
+        notify(ctx, `已将 BTW 总结注入主会话（${count} 轮对话）。`, "info");
       } catch (error) {
         setOverlayStatus("总结失败，线程已保留，可重试或直接注入。", ctx);
         notify(ctx, error instanceof Error ? error.message : String(error), "error");
@@ -3244,24 +3576,38 @@ export default function (pi: ExtensionAPI) {
     dismissOverlay();
   });
 
-  for (const shortcut of BTW_FOCUS_SHORTCUTS) {
-    pi.registerShortcut(shortcut, {
+  // Registered with pi so a toggle still fires while the overlay is open but unfocused.
+  const shortcutToggles: Record<BtwShortcutAction, { description: string; run: () => void | Promise<void> }> = {
+    focus: {
       description: "在保持弹窗打开的情况下切换焦点。",
-      handler: async (_ctx) => {
-        toggleOverlayFocus();
-      },
-    });
-  }
-
-  pi.registerShortcut(BTW_WIDTH_TOGGLE_SHORTCUT, {
-    description: "在窗口宽度和满宽之间切换 BTW 弹窗。",
-    handler: async () => {
-      if (!overlayRuntime || !lastUiContext) {
-        return;
-      }
-      await toggleOverlayWidth(lastUiContext);
+      run: toggleOverlayFocus,
     },
-  });
+    width: {
+      description: "在窗口宽度和满宽之间切换 BTW 弹窗。",
+      run: () => {
+        if (overlayRuntime && lastUiContext) return toggleOverlayWidth(lastUiContext);
+      },
+    },
+    height: {
+      description: "在窗口高度和满高之间切换 BTW 弹窗。",
+      run: () => {
+        if (overlayRuntime && lastUiContext) toggleOverlayHeight(lastUiContext);
+      },
+    },
+  };
+  // Iterate the spec list rather than the object keys so registration follows the same order as
+  // the conflict priority.
+  for (const { action } of BTW_SHORTCUT_TOGGLES) {
+    const { description, run } = shortcutToggles[action];
+    for (const shortcut of BTW_SHORTCUT_BINDINGS[action]) {
+      pi.registerShortcut(shortcut, {
+        description,
+        handler: async () => {
+          await run();
+        },
+      });
+    }
+  }
 
   for (const command of BTW_COMMANDS) {
     pi.registerCommand(command.name, {
